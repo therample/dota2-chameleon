@@ -76,13 +76,18 @@ page in jsdom.
 Not checked (needs a real Dota 2): how every category looks in game, announcer and music sound, online matchmaking with the
 signature line, Roshan / ancient / tormentor models.
 
-## Install methods, stock paths, Panorama
 
-- `install_method`: `language` (`game/dota_<lang>/pakNN_dir.vpk`, tracked in a manifest so Valve's own paks are never touched) or `custom`
-  (own folder + `gameinfo_branchspecific.gi` + one `dota.signatures` line).
-- Stock paths (`stock_models`): `Applier._override_item` / `_prune_model_swaps` write the chosen model under the stock model path and drop
-  the model modifier; `_swap_pairs` is flushed into the pak by `_stock_files`. If nothing else changes, `items_game` is not written.
-- `panorama.py`: a compiled `.vxml_c` / `.vcss_c` is a container whose DATA block holds the source text (`crc32 | u16 0 | text`), so layouts
-  are read from the game, patched as text and written back. The menu background points `DOTADashboardBackgroundManager`'s
-  `override-background` at our layout.
-- `rpc.py`: optional Discord Rich Presence on a worker thread (latest state wins, at most one update per 15 s).
+## 15.6 notes
+- One install method: own folder + `gameinfo_branchspecific.gi` + one `dota.signatures` line (`gameinfo.py`, `signatures.py`).
+- `panorama.py`: `build(path, text)` writes classic `REDI`+`DATA` containers from recorded templates (only the 4-byte CRC at offset 104 depends on the text);
+  the tests compare `menu_files()` byte for byte with a reference writer. Menu background = last-match dashboard background with the scene hidden,
+  our `MoviePanel` (blur through `blur: gaussian(n)`) and a dim panel; video at `d2chameleon/menu_background.webm`.
+- Stock paths (`stock_models`): simple items (a plain model) are written under the stock model path; "complex" items (effects, animations, attachments,
+  body groups) keep all their data (`SkinApplier._is_complex`). If nothing else changes, `items_game` is not written.
+- `SkinApplier.disabled`: override keys that are left out of the build; `_drop_overlaps` removes older picks that hit the same default item.
+- `webicons.py` builds the web ask plan for an item's picture (the wiki's own file under every spelling, then the wiki
+  article's lead picture through the MediaWiki API, then the Steam market's art) and keeps the disk memory of hits and
+  misses. The fetching itself is `icons.py`'s `_WebFetch` on Qt's `QNetworkAccessManager` - the wiki's Cloudflare
+  403-blocks python-requests, Qt passes (the hero portraits have always come through it); one ask at a time, spaced out,
+  a miss remembered for a week.
+- `rpc.py` (Discord status), `updater.py` (`version` file vs GitHub), `preview.py` (audio from `.vsnd_c`).
