@@ -35,7 +35,7 @@ const bridge = {
   get_build_report: () => P('{}'), get_item_languages: () => P('["english","russian"]'), get_presets: () => P('[]'),
   get_river_colors: () => P('["default","blood","slime"]'), get_background_state: () => P(JSON.stringify({ path: '', ffmpeg: true, blur: 4, dim: 20 })),
   get_featured: () => P(JSON.stringify(F.featured)), star_check: () => P(true), star_hide: () => P(true), get_mod_enabled: () => P(true), set_mod_enabled: () => P(true), check_update: () => P(true), get_preview: (n) => P(n === 'big_3' ? JSON.stringify({ mime: 'audio/mpeg', b64: 'AAAA' }) : ''), set_background_look: (b, d) => { calls.push(['set_background_look', b, d]); return P(true); }, rpc_state: (p, d) => { calls.push(['rpc_state', p, d]); return P(true); },  get_fonts: () => P(JSON.stringify(F.fonts)),
-  get_icon_stats: () => P('{"from_vpk":1,"from_cdn":0,"from_disk":0,"missing":0}'),
+  get_icon_report: () => P('Items: 3\nWhere the picture is found: exact 2'), get_icon_stats: () => P('{"from_vpk":1,"from_cdn":0,"from_disk":0,"missing":0}'),
   get_hero_icon: () => P(''), get_item_icon: (n) => P(n === 'big_3' ? 'iVBORw0KGgo=' : ''),
   browse_font: () => P(false), clear_icon_cache: () => P(3),
 };
@@ -50,6 +50,10 @@ bridge.apply_skin = (cat, hero, name, slot) => { calls.push(['apply_skin', cat, 
   const key = cat === 'gems' ? 'gem::' + hero + '::socket' : (cat === 'heroes' ? 'hero::' + hero + '::head' : 'cat::' + cat + '::x');
   active.overrides = active.overrides || {}; active.overrides[key] = name; return P(true); };
 bridge.remove_override = (k) => { calls.push(['remove_override', k]); delete (active.overrides || {})[k]; return P(true); };
+bridge.set_gem_color = (hero, color) => { calls.push(['set_gem_color', hero, color]);
+  active.gem_colors = active.gem_colors || {}; active.gem_colors[hero] = color.split(',').map(Number); return P(true); };
+bridge.clear_gem_color = (hero) => { calls.push(['clear_gem_color', hero]);
+  if (active.gem_colors) delete active.gem_colors[hero]; return P(true); };
 
 const dom = new JSDOM(html, {
   runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, url: 'http://localhost/',
@@ -59,6 +63,10 @@ const dom = new JSDOM(html, {
     w.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ isIntersecting: true, target: el }]); } unobserve() {} };
     const ctx = new Proxy({}, { get: (_, k) => (k === 'canvas' ? {} : () => {}), set: () => true });
     w.HTMLCanvasElement.prototype.getContext = () => ctx;
+    // count animation frames so chunked rendering can be proven even when jsdom fires them with no delay
+    w.__rafCount = 0;
+    const origRaf = w.requestAnimationFrame.bind(w);
+    w.requestAnimationFrame = fn => { w.__rafCount++; return origRaf(fn); };
   },
 });
 const w = dom.window, d = w.document;
@@ -114,6 +122,28 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   ok(calls.some(c => c[0] === 'apply_skin' && c[1] === 'gems' && c[2] === F.hero_with_items), 'choosing a gem calls apply_skin("gems", hero, gem)');
   ok(d.querySelector('#hbody .card').classList.contains('sel'), 'the chosen gem card is marked selected');
   ok(!d.querySelector('.seg .s[data-v="fx"]'), 'the Item effects tab is gone');
+
+  // custom prismatic colour: the card, the palette, the pipette button, set and clear
+  const hc = F.hero_catalog[F.hero_with_items];
+  if (hc.color_gem) {
+    const cc = d.querySelector('#hbody .ccard[data-act="gemcolor"]');
+    ok(!!cc, 'the Gems tab offers the custom-colour card for a colour-gem hero');
+    click(cc); await sleep(250);
+    const pk = d.getElementById('cpick');
+    ok(pk && pk.classList.contains('on'), 'the colour picker opens');
+    ok(q('#cpick .cpk .sv').length === 1 && q('#cpick .cpk .hue').length === 1, 'the picker has the SV square and the hue bar');
+    ok(q('#cpick .pal').length >= 18, 'the picker has a palette of presets (' + q('#cpick .pal').length + ')');
+    ok(!!d.getElementById('cpEye'), 'the picker has the pipette button');
+    const hexIn = d.getElementById('cpHex');
+    typeIn(hexIn, '38bdf8'); await sleep(60);
+    click(d.getElementById('cpOk')); await sleep(300);
+    ok(calls.some(c => c[0] === 'set_gem_color' && c[1] === F.hero_with_items && /^56,18[89],24[78]$/.test(String(c[2]))), 'Set colour calls set_gem_color with the picked rgb (got ' + (calls.find(c => c[0] === 'set_gem_color') || [0, 0, '?'])[2] + ')');
+    ok(pk && !pk.classList.contains('on'), 'the picker closes after choosing');
+    const cc2 = d.querySelector('#hbody .ccard[data-act="gemcolor"]');
+    ok(cc2 && cc2.classList.contains('sel') && /38bdf8/i.test(cc2.textContent), 'the custom-colour card is now selected with its hex shown');
+    click(cc2); await sleep(300);
+    ok(calls.some(c => c[0] === 'clear_gem_color' && c[1] === F.hero_with_items), 'clicking the selected colour card clears it');
+  }
   click(d.querySelector('.seg .s[data-v="cosmetics"]')); await sleep(300);
 
   // search / sort / density / selected-only without full re-render
@@ -141,15 +171,20 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   ok(!!d.querySelector('.gtab[data-v="effects"]'), 'catalog has the Effects group');
   const allCats = [];
   for (const gid of ['world', 'units', 'items', 'effects', 'interface', 'sound']) { click(d.querySelector('.gtab[data-v="' + gid + '"]')); await sleep(120); q('#catchips .chip').forEach(c => allCats.push(c.getAttribute('data-v'))); }
-  ['head_effects', 'teleport_effects', 'blink_effects', 'death_effects', 'courier_effects', 'shaders', 'emblems', 'streak', 'multikill_banners'].forEach(c => ok(allCats.includes(c), 'catalog has category ' + c));
-  ok(!allCats.includes('river') && !allCats.includes('gems') && !allCats.includes('fonts') && !allCats.includes('statues'), 'catalog has no river / gems / fonts / statues category');
+  ['head_effects', 'teleport_effects', 'blink_effects', 'death_effects', 'kill_effects', 'courier_effects', 'shaders', 'emblems', 'streak', 'multikill_banners', 'statues'].forEach(c => ok(allCats.includes(c), 'catalog has category ' + c));
+  ok(!allCats.includes('river') && !allCats.includes('gems') && !allCats.includes('fonts'), 'catalog has no river / gems / fonts category');
+  ok(allCats.includes('statues') && allCats.includes('kill_effects'), 'heroic statues and kill effects are catalog tabs again');
 
-  // chunked rendering of a 420-card category
+  // chunked rendering of a 420-card category: the grid work is spread over several animation frames,
+  // not done in one long blocking call (jsdom may fire frames with no real delay, so count them)
+  const rafBefore = w.__rafCount;
   click(d.querySelector('.gtab[data-v="sound"]')); await sleep(150);
   click(d.querySelector('#catchips .chip[data-v="music"]'));
   await sleep(35);
   const early = q('#cgrid .card').length;
-  ok(early > 0 && early < 420, `big category renders in chunks (first frames: ${early} of 420)`);
+  const frames = w.__rafCount - rafBefore;
+  ok(early > 0, 'big category renders');
+  ok(frames >= 420 / 36, `big category renders in chunks (${frames} frames for ${early} cards)`);
   ok(await waitFor(() => q('#cgrid .card').length === 420, 5000), 'all 420 cards are eventually rendered');
   typeIn(d.getElementById('cq'), 'Big 41'); await sleep(350);
   ok(q('#cgrid .card').length === 10, 'catalog search narrows to matching cards (Big 41x = 10)');
@@ -198,6 +233,8 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   click(d.querySelector('[data-id="iccast"]')); await sleep(80);
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_field' && c[2] === 'auto'), 'icon field choice is sent to the backend');
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_source' && c[2] === 'game'), 'icon source choice is sent to the backend');
+  click(d.querySelector('[data-act="iccheck"]')); await sleep(80);
+  ok(/exact 2/.test(d.getElementById('icrep').textContent), 'the icon check shows the report in Settings');
   click(d.querySelector('[data-act="icclear"]')); await sleep(150);
   ok(calls.length > 0, 'clear icon cache button works');
 
@@ -211,10 +248,10 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   // ---------- tab transitions follow the distance ----------
   click(d.querySelector('[data-go="home"]')); await sleep(60);
   click(d.querySelector('[data-go="settings"]')); await sleep(40);
-  const far = Math.abs(parseFloat(d.getElementById('p-settings').style.getPropertyValue('--dx')));
+  const far = Math.abs(parseFloat(d.getElementById('p-settings').style.getPropertyValue('--dy')));
   click(d.querySelector('[data-go="heroes"]')); await sleep(40);
   click(d.querySelector('[data-go="extras"]')); await sleep(40);
-  const near = Math.abs(parseFloat(d.getElementById('p-extras').style.getPropertyValue('--dx')));
+  const near = Math.abs(parseFloat(d.getElementById('p-extras').style.getPropertyValue('--dy')));
   ok(far > near && near > 0, `slide distance grows with the distance between tabs (${near}px < ${far}px)`);
   // ---------- apply progress card ----------
   click(d.getElementById('applyBtn')); await sleep(80);
