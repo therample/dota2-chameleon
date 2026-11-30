@@ -3,6 +3,8 @@ PySide6-Addons>=6.6
 requests>=2.31
 # optional: decode BC7 icons
 pillow>=10
+# optional: zstd-compressed sound-event scripts and layouts (announcers, menu background)
+zstandard>=0.22
 # tests only
 vpk>=1.4
 pypresence>=4.3
