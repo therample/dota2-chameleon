@@ -1,58 +1,160 @@
 """
-Item pictures from Steam's web servers: the market search finds the item by its name and returns an icon id that the Steam CDN serves.
-Results (also misses) are cached on disk, requests are spaced out (the market search is rate limited) and everything fails quietly:
-the interface then simply keeps the picture from the game files or the placeholder.
+Where an item's web picture is asked for, and what was heard back.
+
+The fetching itself lives in icons.py and goes through Qt's own network stack
+(QNetworkAccessManager). This module only builds the ask plan and keeps the disk memory.
+What each source is (checked 2026-11, from a clean network):
+
+  * the Steam market's LISTING page for the item's own name - the exact art of the exact item,
+    in the page's og:image / preload link as an economy CDN hash. The old JSON render endpoint
+    (/market/search/render/) answers 404 to everything now, but the HTML pages answer fine;
+  * the market's SEARCH page - the cards name each result and carry its hash; the card whose
+    title is the item's name (or "name - slot") is the item, a quality prefix ("Exalted ...")
+    is not;
+  * Liquipedia's commons API - the mirror of the wiki's Cosmetic_icon files, asked with an
+    agent that names the project (d2mm's second wiki).
+
+The Dota wiki (Fandom) is NOT asked any more: Cloudflare 403-blocks every client that is not a
+real browser - python-requests, urllib and Qt's own stack alike - so every ask there died and
+"the web loads none". A miss is remembered for a week, a hit for good; a source that did not
+ANSWER (a timeout, a 5xx) is never remembered as a miss. Everything is English-only, so the
+caller must send the item's ENGLISH name.
 """
 import json
-import threading
+import re
 import time
 from pathlib import Path
-from typing import Callable, Optional
-from urllib.parse import quote
+from typing import List, Optional, Tuple
+from urllib.parse import quote, urlencode
 
-SEARCH = "https://steamcommunity.com/market/search/render/"
-IMAGE = "https://community.cloudflare.steamstatic.com/economy/image/{icon}/{size}"
-MIN_GAP = 1.6                   # seconds between two market searches
+MARKET_RENDER = "https://steamcommunity.com/market/search/render/?query={name}&appid=570&norender=1&count=10"
+CLEAN_SIZE = "256x256"            # no "f": the picture keeps its transparency
+MARKET_LISTING = "https://steamcommunity.com/market/listings/570/{name}"
+MARKET_SEARCH = "https://steamcommunity.com/market/search?q={name}&appid=570"
+LIQ_API = "https://liquipedia.net/commons/api.php"
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+PROJECT_UA = "Dota2Chameleon/{version} (+https://github.com/)"
+MISS_TTL = 7 * 24 * 3600          # a miss is retried after a week, not next second
+MIN_PICTURE = 400                 # smaller than this is not an icon
+MAX_PICTURE = 512 * 1024
+ECON_SIZE = "256fx256f"           # the size asked off the economy CDN
+
+_WS = re.compile(r"[\s\x0b\x0c\xa0\u2028\u2029]+")
+# an economy CDN hash: base64url-ish, no slash, with an optional size suffix
+_ECON_TAIL = r"/economy/image/[A-Za-z0-9_-]{40,}(?:/\d+fx\d+f)?"
+_ECON = re.compile(rf"https://[^\"'\s)]+?{_ECON_TAIL}")
+_OG_IMAGE = re.compile(rf'property="og:image"\s+content="(https://[^"]+?{_ECON_TAIL})"')
+_PRELOAD = re.compile(rf'<link\s+rel="preload"\s+as="image"\s+href="(https://[^"]+?{_ECON_TAIL})"')
+# a search card: the heavy title span, then the card's background image
+_CARD = re.compile(rf"--line-clamp:2\">([^<]{{2,120}})</span>.{{0,1500}}?--bg-image:url\((https://[^)\s]+?{_ECON_TAIL})\)",
+                   re.S)
 
 
-def icon_url_from_search(data: dict, name: str, size: str = "256x256") -> Optional[str]:
-    """Exact market_hash_name match first, otherwise the first result only when its name is the same ignoring case."""
-    if not isinstance(data, dict) or not data.get("success") or not data.get("results"):
+def sniff_picture(data: bytes) -> bool:
+    """True when the bytes are a whole picture this app can show (PNG / JPEG / WEBP)."""
+    if not isinstance(data, (bytes, bytearray)) or not (MIN_PICTURE < len(data) <= MAX_PICTURE):
+        return False
+    if data[:4] == b"\x89PNG":
+        return data[-8:-4] == b"IEND" or b"IEND" in data[-16:]
+    if data[:3] == b"\xff\xd8\xff":
+        return data[-2:] == b"\xff\xd9" or b"\xff\xd9" in data[-4:]
+    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+def render_icon_url(answer: dict, name: str) -> Optional[str]:
+    """
+    The market's JSON search (norender=1): results[].asset_description has market_hash_name and icon_url (the economy image id).
+    Only an EXACT name match is trusted (ignoring case and spacing) - the first result of a fuzzy search is often another item.
+    """
+    if not isinstance(answer, dict) or not answer.get("success"):
         return None
-    want = name.strip().lower()
-    for item in data["results"]:
-        asset = item.get("asset_description", {}) or {}
+    want = _WS.sub(" ", name or "").strip().lower()
+    for item in answer.get("results") or []:
+        asset = item.get("asset_description") or {}
         icon = asset.get("icon_url")
-        if icon and str(asset.get("market_hash_name", "")).strip().lower() == want:
-            return IMAGE.format(icon=icon, size=size)
+        got = _WS.sub(" ", str(asset.get("market_hash_name") or item.get("hash_name") or "")).strip().lower()
+        if icon and got == want and re.fullmatch(r"[A-Za-z0-9_-]{40,}", icon):
+            return f"https://community.cloudflare.steamstatic.com/economy/image/{icon}/{CLEAN_SIZE}"
     return None
 
 
-class MarketIcons:
-    def __init__(self, cache_file: Path, fetch_json: Optional[Callable[[str, dict], dict]] = None,
-                 fetch_bytes: Optional[Callable[[str], bytes]] = None, sleep: Callable[[float], None] = time.sleep):
+def econ_picture_url(hash_url: str, size: str = ECON_SIZE) -> str:
+    """A market hash URL as the address of the picture itself, in the icon size."""
+    base = re.sub(r"/(\d+fx\d+f|62fx62f)$", "", hash_url)
+    return f"{base}/{size}"
+
+
+def listing_icon_url(html: str) -> Optional[str]:
+    """The item's own art out of its market LISTING page: the preload / og:image economy hash.
+    A page that names no economy hash (an error page, a redirect) answers None."""
+    for pat in (_PRELOAD, _OG_IMAGE):
+        m = pat.search(html)
+        if m:
+            return econ_picture_url(m.group(1))
+    m = _ECON.search(html)
+    return econ_picture_url(m.group(0)) if m else None
+
+
+def search_icon_url(html: str, name: str) -> Optional[str]:
+    """The art of the card whose title IS the item: "Name" or "Name - Slot" wins, a quality
+    prefix ("Exalted Name") or another item's name never does."""
+    want = _WS.sub(" ", (name or "")).strip().lower()
+    if not want:
+        return None
+    best = None
+    for title, url in _CARD.findall(html):
+        t = _WS.sub(" ", title).strip().lower()
+        if t == want or t.startswith(want + " - "):
+            best = url                            # the last exact card wins (order is stable)
+    return econ_picture_url(best) if best else None
+
+
+def liq_image_url(answer: dict, name: str = "") -> Optional[str]:
+    """The picture out of a Liquipedia allimages answer: the file whose name is the item's
+    (spacing and punctuation aside - "Cosmetic_icon_Fractal_Horns_of_Inner_Abysm.png"), else
+    the first file the listing has."""
+    try:
+        images = (answer.get("query") or {}).get("allimages") or []
+    except (AttributeError, TypeError):
+        return None
+    want = re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+    first = None
+    for img in images:
+        url = str(img.get("url", "") or "")
+        title = str(img.get("title", "") or "")
+        if not url.startswith("http"):
+            continue
+        if first is None:
+            first = url
+        if want:
+            stem = re.sub(r"(?i)^file:cosmetic_icon_", "", title)
+            stem = re.sub(r"\.(png|jpe?g|webp)$", "", stem, flags=re.I)
+            if re.sub(r"[^a-z0-9]+", "", stem.lower()) == want:
+                return url
+    return first
+
+
+def market_alt_url(url: str) -> Optional[str]:
+    """The same market picture on the mirror CDN (for when one of them refuses)."""
+    if "community.akamai.steamstatic.com" in url:
+        return url.replace("community.akamai.steamstatic.com", "community.cloudflare.steamstatic.com")
+    if "community.cloudflare.steamstatic.com" in url:
+        return url.replace("community.cloudflare.steamstatic.com", "community.akamai.steamstatic.com")
+    return None
+
+
+class WebCache:
+    """
+    What the disk remembers about a name: the URL its picture was last seen at, or that there
+    was none (until the miss expires). Kept in one JSON file next to the icon pictures.
+    """
+    def __init__(self, cache_file: Path):
         self.cache_file = Path(cache_file)
-        self.fetch_json, self.fetch_bytes, self.sleep = fetch_json or self._get_json, fetch_bytes or self._get_bytes, sleep
-        self.lock = threading.Lock()
-        self.last = 0.0
         try:
             self.urls = json.loads(self.cache_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.urls = {}
-
-    @staticmethod
-    def _get_json(url: str, params: dict) -> dict:
-        import requests
-        r = requests.get(url, params=params, timeout=10, headers={"User-Agent": "Chameleon"})
-        r.raise_for_status()
-        return r.json()
-
-    @staticmethod
-    def _get_bytes(url: str) -> bytes:
-        import requests
-        r = requests.get(url, timeout=12, headers={"User-Agent": "Chameleon"})
-        r.raise_for_status()
-        return r.content
 
     def _save(self):
         try:
@@ -61,30 +163,82 @@ class MarketIcons:
         except OSError:
             pass
 
-    def url_for(self, name: str) -> Optional[str]:
-        name = (name or "").strip()
-        if not name:
-            return None
-        with self.lock:
-            if name in self.urls:
-                return self.urls[name] or None
-            gap = MIN_GAP - (time.time() - self.last)
-            if gap > 0:
-                self.sleep(gap)
-            self.last = time.time()
-            try:
-                data = self.fetch_json(SEARCH, {"query": name, "appid": 570, "norender": 1, "count": 10})
-            except Exception:
-                return None                                   # offline / rate limited: do not cache, try again later
-            self.urls[name] = icon_url_from_search(data, name) or ""
-            self._save()
-            return self.urls[name] or None
+    def miss_fresh(self, name: str) -> bool:
+        """A miss that has not expired yet: do not ask again."""
+        key = "miss::" + (name or "").strip()
+        return bool(self.urls.get(key) and time.time() - self.urls.get(key + "::at", 0) < MISS_TTL)
 
-    def image_for(self, name: str) -> Optional[bytes]:
-        url = self.url_for(name)
-        if not url:
-            return None
-        try:
-            return self.fetch_bytes(url) or None
-        except Exception:
-            return None
+    def remember_miss(self, name: str):
+        key = "miss::" + (name or "").strip()
+        self.urls[key] = True
+        self.urls[key + "::at"] = time.time()
+        self.urls.pop("url::" + (name or "").strip(), None)
+        self._save()
+
+    def remember_url(self, name: str, url: str):
+        self.urls["url::" + (name or "").strip()] = url
+        self.urls.pop("miss::" + (name or "").strip(), None)
+        self._save()
+
+    def known_url(self, name: str) -> Optional[str]:
+        return self.urls.get("url::" + (name or "").strip()) or None
+
+    def forget_misses(self) -> int:
+        """Drop every remembered miss (a fresh start after the sources changed)."""
+        gone = [k for k in self.urls if k.startswith("miss::")]
+        for k in gone:
+            self.urls.pop(k, None)
+        self._save()
+        return len(gone)
+
+
+# ------------------------------------------------------------------ the ask plan
+def quote_pairs(pairs) -> str:
+    return urlencode(pairs)
+
+
+def project_ua(app_version: str = "16.0") -> str:
+    return PROJECT_UA.format(version=app_version)
+
+
+def source_plan(name: str, app_version: str = "16.0", with_render: bool = True) -> List[Tuple[str, str, str]]:
+    """
+    Every ask for one item, in order: (url, user-agent, how to read the answer).
+      "raw"       -> the answer IS the picture;
+      "listing"   -> the market's listing page (HTML): the item's own art is in og:image;
+      "search"    -> the market's search page (HTML): the card titled with the item's name;
+      "liq"       -> Liquipedia's allimages JSON: the first file URL is the picture.
+    The plan is walked one ask at a time (icons.py spaces them out); the first answer that
+    sniffs as a picture wins. A remembered hit's URL is asked first, straight as a picture.
+    """
+    s = _WS.sub(" ", (name or "")).strip()
+    if not s:
+        return []
+    out: List[Tuple[str, str, str]] = []
+    if with_render:                    # the JSON search first: one small answer, exact name match
+        out.append((MARKET_RENDER.format(name=quote_plus_space(s)), BROWSER_UA, "render"))
+    out.append((MARKET_LISTING.format(name=quote(s)), BROWSER_UA, "listing"))
+    out.append((MARKET_SEARCH.format(name=quote_plus_space(s)), BROWSER_UA, "search"))
+    out.append((LIQ_API + "?" + quote_pairs(
+        [("action", "query"), ("list", "allimages"),
+         ("aiprefix", "Cosmetic_icon_" + _liq_prefix(s)), ("ailimit", "10"), ("format", "json")]),
+        project_ua(app_version), "liq"))
+    return out
+
+
+def quote_plus_space(s: str) -> str:
+    """The market's search box spelling of a query: words joined by '+'."""
+    return quote(s)
+
+
+def _liq_prefix(name: str) -> str:
+    """The listing prefix d2mm asks Liquipedia for: the first word, or two when the first is short."""
+    words = [w for w in re.findall(r"[A-Za-z0-9_.']+", name) if w]
+    if not words:
+        return ""
+    n = 2 if len(words[0]) < 5 else 1
+    return "_".join(words[:n])
+
+
+# kept name for the tests and anything older
+MarketIcons = WebCache
