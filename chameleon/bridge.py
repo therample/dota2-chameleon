@@ -27,6 +27,8 @@ def pretty_name(raw: str) -> str:
     return s.replace("_", " ").strip().title()
 
 
+from . import prismatic
+from .prismatic import hero_sets as prismatic_hero_sets
 from .iconsrc import choose_icon_path
 
 
@@ -73,9 +75,52 @@ class ChameleonBridge(QObject):
 
     def set_applier(self, applier):
         self.applier = applier
+        self._startup_repair()
+
+    def _startup_repair(self):
+        """
+        What makes a mod "fall off" between two runs of the app, answered at startup:
+          * a Dota update replaces gameinfo_branchspecific.gi - our search-path lines vanish and
+            the pak stops loading. The pak is still there, so the lines are simply put back;
+          * a Dota update also makes the applied pak's items_game a copy of yesterday's file,
+            which the match server will not agree with (the loadout "resets", most visibly in
+            ranked). The saved picks are re-applied on their own, in the background, so the pak
+            is always built against today's game files. Both need the picks: they are saved with
+            every Apply and loaded back here (which is also why the queue is not empty after a
+            restart).
+        """
+        if not self.applier or not getattr(self, "_db_ready", False):
+            return
+        try:
+            if not self.applier.is_active():
+                return
+            self.applier.load_last_state()
+            repaired = self.applier.repair_registration()
+            stale = False
+            try:
+                last = self.config.get("applied_sig", "")
+                stale = bool(last and self.database and last != self.database._game_signature())
+            except Exception:
+                pass
+            if repaired:
+                self.statusChanged.emit("Dota 2 update had unhooked the mod - the game files were "
+                                        "re-linked, nothing else was touched")
+            if stale and self.config.get("auto_reapply", True) and self.applier.active_overrides:
+                self.statusChanged.emit("Dota 2 was updated - re-applying your picks against the "
+                                        "new game files...")
+                def reapply():
+                    try:
+                        self.applier.commit()
+                    except Exception as ex:
+                        log.error("auto re-apply failed: %s", ex)
+                        self.statusChanged.emit("Auto re-apply failed - open the app and press Apply")
+                threading.Thread(target=reapply, daemon=True).start()
+        except Exception as ex:
+            log.warning("startup repair: %s", ex)
 
     def mark_db_ready(self):
         self._db_ready = True
+        self._startup_repair()
 
     @Slot(result=str)
     def get_heroes(self):
@@ -180,7 +225,8 @@ class ChameleonBridge(QObject):
         ap = self.applier
         self.preset_manager.save_preset(
             name, ap.active_overrides.copy(), {"styles": dict(ap.active_styles)}, ap.river_color_builder.color,
-            {"path": ap.background_builder.background_path, "blur": int(self.config.get("bg_blur", 0) or 0), "dim": int(self.config.get("bg_dim", 10) or 0)})
+            {"path": ap.background_builder.background_path, "blur": int(self.config.get("bg_blur", 0) or 0), "dim": int(self.config.get("bg_dim", 10) or 0)},
+            {h: list(rgb) for h, rgb in getattr(ap, "gem_colors", {}).items()})
         self.statusChanged.emit(f"Preset saved: {name}")
 
     @Slot(str)
@@ -201,6 +247,13 @@ class ChameleonBridge(QObject):
                 ap.active_styles[k] = v
         if preset.get("river_color"):
             ap.set_river_color(preset["river_color"])
+        if hasattr(ap, "gem_colors"):
+            ap.gem_colors.clear()
+            for h, rgb in (preset.get("gem_colors") or {}).items():
+                try:
+                    ap.apply_gem_color(h, rgb)
+                except Exception:
+                    pass
         bg = preset.get("background") or {}
         path = bg.get("path") or preset.get("background_path") or ""
         ap.set_background(path)
@@ -261,14 +314,15 @@ class ChameleonBridge(QObject):
         from .updater import check
         threading.Thread(target=lambda: self.updateChecked.emit(json.dumps(check())), daemon=True).start()
 
+
     @Slot(result=bool)
     def star_check(self):
-        """Counts a successful Apply; asks for a GitHub star on the 3rd, 10th and 25th one (unless dismissed for good)."""
+        """Counts a successful Apply; asks for a GitHub star on the 2nd one and then on every 4th (unless dismissed for good)."""
         n = int(self.config.get("apply_count", 0) or 0) + 1
         self.config["apply_count"] = n
         if self.window:
             self.window.save_config()
-        return bool(n in (3, 10, 25) and not self.config.get("star_hidden", False))
+        return bool((n == 2 or (n > 2 and n % 4 == 2)) and not self.config.get("star_hidden", False))
 
     @Slot()
     def star_hide(self):
@@ -283,30 +337,43 @@ class ChameleonBridge(QObject):
 
     @Slot(str, result=str)
     def get_preview(self, item_name):
-        """Audio of a music pack / announcer, read from the game files ('' when the pack has no sound file we can read)."""
-        from .preview import find_sound, extract_audio
+        """Audio of a music pack / announcer / mega-kills pack, read from the game files ('' when the pack has no sound we can read)."""
+        from .preview import find_sound, extract_audio, music_pack_ids, preview_sound_paths, announcer_pack_tokens, compiled
         db = self.database
         it = db.items.get(item_name) if db else None
         if not it:
             return ""
         raw = it.raw_item_data or {}
-        strings = [s.lower() for s in db._all_strings(raw)]
-        music = db.music_ids()
-        kind = "music" if any(s in music or s.rsplit("/", 1)[-1] in music for s in strings) else "announcer"
-        names = [s for s in strings if (s in music) or (kind == "announcer" and "announcer" in s and "/" not in s)]
+
+        def read_file(paths):
+            for r in db.vpk_readers:
+                for want in paths:
+                    if want in r.files:
+                        got = extract_audio(r.extract_to_bytes(want) or b"")
+                        if got:
+                            import base64
+                            return json.dumps({"mime": got[0], "b64": base64.b64encode(got[1]).decode("ascii")})
+            return ""
+
+        # 1. the pack's own preview sounds (real data: "announcer_preview" / store preview .vsnd assets)
+        own = preview_sound_paths(raw)
+        if own:
+            for p in own:
+                got = read_file(compiled(p))
+                if got:
+                    return got
+        # 2. the pack's own folder (music ids / announcer script tokens) in the game's sound files
+        names = music_pack_ids(raw, db.music_ids())
+        kind = "music" if names else "announcer"
+        if kind == "announcer":
+            names = announcer_pack_tokens(raw)
         files = []
         for r in db.vpk_readers:
             files.extend(f for f in r.files if f.startswith(("sounds/music/", "sounds/vo/")))
         hit = find_sound(files, kind, names)
         if not hit:
             return ""
-        for r in db.vpk_readers:
-            if hit in r.files:
-                got = extract_audio(r.extract_to_bytes(hit) or b"")
-                if got:
-                    import base64
-                    return json.dumps({"mime": got[0], "b64": base64.b64encode(got[1]).decode("ascii")})
-        return ""
+        return read_file(compiled(hit)) if not hit.endswith("_c") else read_file([hit])
 
     @Slot(str, str)
     def rpc_state(self, page, detail):
@@ -386,6 +453,7 @@ class ChameleonBridge(QObject):
         if key in self.applier.active_overrides:
             del self.applier.active_overrides[key]
         self.applier.disabled.discard(key)
+        self.applier.on_removed(key)
         self.statusChanged.emit(f"Removed: {key}")
 
     @Slot(str, bool)
@@ -407,6 +475,13 @@ class ChameleonBridge(QObject):
         if not self.database:
             return "{}"
         cat = self.database.get_hero_catalog(hero_name)
+        short = (hero_name or "").replace("npc_dota_hero_", "")
+        gem_set_keys = prismatic_hero_sets(short)
+        kinetics = []
+        try:
+            kinetics = cat.get("kinetics", []) or []
+        except Exception:
+            kinetics = []
         return json.dumps({
             "slots": [{"slot": g["slot"], "title": g["title"], "items": [self._item_to_dict(i) for i in g["items"]]}
                       for g in cat["slots"]],
@@ -414,7 +489,24 @@ class ChameleonBridge(QObject):
             "personas": [self._item_to_dict(i) for i in cat["personas"]],
             "taunts": [],
             "gems": [self._item_to_dict(i) for i in cat.get("gems", [])],
+            "kinetics": kinetics,
+            "color_gem": bool(gem_set_keys) or bool(kinetics),
+            "gem_sets": [prismatic.RECOLOR_SETS[k]["name"] for k in gem_set_keys
+                         if k in prismatic.RECOLOR_SETS],
+            "gem_color": list(getattr(self.applier, "gem_colors", {}).get(hero_name, ())),
         })
+
+    @Slot(result=str)
+    def get_cursor_packs(self):
+        """The cursor packs there are, which one Dota itself keeps live (equipped in the game)
+        and which one this app installed - so the Cursors page can say why a pack may not show."""
+        if not self.applier:
+            return json.dumps({"packs": [], "live": "", "installed": ""})
+        try:
+            return json.dumps(self.applier.cursors.packs_state())
+        except Exception as ex:
+            log.error(f"cursor packs: {ex}")
+            return json.dumps({"packs": [], "live": "", "installed": ""})
 
     @Slot(result=str)
     def get_applied_counts(self):
@@ -426,7 +518,7 @@ class ChameleonBridge(QObject):
                 if key in self.applier.disabled:
                     continue
                 parts = key.split("::")
-                if parts[0] in ("hero", "bugged") and len(parts) >= 3:
+                if parts[0] in ("hero", "bugged", "kinetic") and len(parts) >= 3:
                     per_hero[parts[1]] = per_hero.get(parts[1], 0) + 1
                     per_slot[f"{parts[1]}::{parts[2]}"] = per_slot.get(f"{parts[1]}::{parts[2]}", 0) + 1
                 elif parts[0] == "gem" and len(parts) >= 2:
@@ -445,13 +537,13 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def get_featured(self):
-        """Random showcase of arcanas / personas / immortals / legendaries for the Home page."""
+        """Random showcase of arcanas / personas / immortals / legendaries for the Home page
+        (the pool itself is database.showcase_items: wearable hero cosmetics only - a taunt,
+        a courier or a loading screen never makes the подборка)."""
         if not self.database:
             return "[]"
         import random
-        pool = [i for i in self.database.items.values()
-                if (i.is_arcana or i.is_persona or str(i.rarity).lower().replace("rarity_", "") in ("immortal", "legendary", "ancient"))
-                and i.used_by_hero and not self.database.is_system_item(i)]
+        pool = self.database.showcase_items()
         random.shuffle(pool)
         out = []
         for it in pool[:12]:
@@ -485,6 +577,7 @@ class ChameleonBridge(QObject):
             "river_color": self.applier.river_color_builder.color,
             "disabled": sorted(self.applier.disabled),
             "background": self.applier.background_builder.background_path,
+            "gem_colors": {h: list(rgb) for h, rgb in getattr(self.applier, "gem_colors", {}).items()},
         })
 
     @Slot(result=str)
@@ -497,10 +590,11 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def get_status(self):
+        from .common import APP_VERSION
         if not self.database or not self._db_ready:
-            return json.dumps({"status": "loading", "items": 0, "heroes": 0, "vpk": False, "dota_path": self.config.get("dota_path", "")})
+            return json.dumps({"status": "loading", "items": 0, "heroes": 0, "vpk": False, "dota_path": self.config.get("dota_path", ""), "version": APP_VERSION})
         gi = GameInfoManager(Path(self.config.get("dota_path", "")))
-        return json.dumps({"status": "ready", "items": len(self.database.items), "heroes": len(self.database.heroes), "vpk": (self.applier.is_active() if self.applier else gi.is_injected()) if self.config.get("dota_path") else False, "dota_path": self.config.get("dota_path", ""), "stale": self._is_stale(gi)})
+        return json.dumps({"status": "ready", "items": len(self.database.items), "heroes": len(self.database.heroes), "vpk": (self.applier.is_active() if self.applier else gi.is_injected()) if self.config.get("dota_path") else False, "dota_path": self.config.get("dota_path", ""), "stale": self._is_stale(gi), "version": APP_VERSION})
 
     def _is_stale(self, gi) -> bool:
         """The mod is registered but Dota was updated since the last Apply -> it must be applied again."""
@@ -532,9 +626,31 @@ class ChameleonBridge(QObject):
     def get_item_icon(self, combined_name, icon_path, size):
         item_name = combined_name.split("@@@")[0]
         it = self.database.items.get(item_name) if self.database else None
+        # the web sources (the market, the wiki) are English-only: a localized name never finds
+        # a picture there, so the ENGLISH name is what travels - that is why "web loads none"
+        web_name = _clean(self.database.english_name(it)) if (it and self.database) else ""
         key, b64 = IconManager.request("item", item_name, _clean(icon_path), size, f"item_{it.item_id}" if it else None,
-                                       _clean(it.localized_name) if it else "")
+                                       web_name)
         return b64
+
+    @Slot(str, str, result=bool)
+    def set_gem_color(self, hero, color):
+        """The user's own prismatic colour ('r,g,b' 0-255) for a hero's arcana, chosen in the palette."""
+        if not self.applier:
+            return False
+        ok = False
+        try:
+            ok = self.applier.apply_gem_color(hero, [float(c) for c in str(color).split(",")])
+        except Exception:
+            ok = False
+        self.statusChanged.emit("Gem colour set" if ok else "This hero's arcana cannot take a custom colour")
+        return ok
+
+    @Slot(str, result=bool)
+    def clear_gem_color(self, hero):
+        if not self.applier:
+            return False
+        return self.applier.clear_gem_color(hero)
 
     @Slot(str, str, str, str)
     def apply_skin(self, category, hero, item_name, slot):
@@ -545,6 +661,8 @@ class ChameleonBridge(QObject):
             ok = self.applier.apply_hero_skin(hero, item_name, slot)
         elif category == "gems":
             ok = self.applier.apply_gem(hero, item_name)
+        elif category == "kinetics":
+            ok = self.applier.apply_kinetic(hero, item_name)
         elif category == "bugged":
             ok = self.applier.apply_bugged_item(hero, item_name)
         else:
@@ -567,8 +685,23 @@ class ChameleonBridge(QObject):
                         pass
                 else:
                     self.statusChanged.emit(msg)
-            success = self.applier.commit(progress_callback=cb)
+                time.sleep(0.003)                     # hand the CPU to the window thread after every message
+            import sys
+            old_switch = sys.getswitchinterval()
+            sys.setswitchinterval(0.0005)             # the build is pure Python: let the window thread run often, or the progress card freezes
+            try:
+                success = self.applier.commit(progress_callback=cb)
+            finally:
+                sys.setswitchinterval(old_switch)
             self.applyResult.emit(success)
+            # the background failing must be SAID, not silently swallowed (the menu then just
+            # keeps the last game, and the user has no idea why)
+            try:
+                bg = getattr(self.applier, "background_builder", None)
+                if bg is not None and bg.background_path and bg.last_error:
+                    self.statusChanged.emit(f"Error: background not applied - {bg.last_error}")
+            except Exception:
+                pass
         threading.Thread(target=apply_thread, daemon=True).start()
 
     @Slot()
@@ -645,18 +778,19 @@ class ChameleonBridge(QObject):
                    "particle_swap": {"off", "hero", "all"},
                    "icon_field": {"inventory", "auto", "preview"}, "icon_source": {"auto", "game", "cdn"},
                    "icon_fix_cast": {"true", "false"}, "default_mode": {"auto", "replace", "create"},
-                   "check_updates": {"true", "false"}, "icon_item_source": {"game", "web", "auto"},   "discord_rpc": {"true", "false"}, "stock_models": {"true", "false"}, "effect_mode": {"slot", "hero", "both"}, "ui_density": {"s", "m", "l"}}
+                   "check_updates": {"true", "false"}, "show_rarity_colors": {"true", "false"}, "icon_item_source": {"game", "web", "auto"},   "discord_rpc": {"true", "false"}, "stock_models": {"true", "false"}, "effect_mode": {"slot", "hero", "both"}, "ui_density": {"s", "m", "l"},
+                   "auto_reapply": {"true", "false"}}
         if key not in allowed or (allowed[key] is not None and value not in allowed[key]):
             return
         if key == "item_language" and not re.fullmatch(r"[a-z_]{3,20}", value or ""):
             return
-        self.config[key] = (value == "true") if key in ("patch_hero_model", "patch_signatures", "icon_fix_cast", "discord_rpc", "stock_models", "check_updates") else value
+        self.config[key] = (value == "true") if key in ("patch_hero_model", "patch_signatures", "icon_fix_cast", "discord_rpc", "stock_models", "check_updates", "show_rarity_colors", "auto_reapply") else value
         if key == "discord_rpc":
             self.rpc.configure(self.config.get("discord_rpc", True), self.config.get("language", "en"))
         if key == "language":
             self.rpc.lang = value if value in ("en", "ru") else "en"
         if key in ("icon_source", "icon_fix_cast", "icon_item_source"):
-            IconManager.configure(self.config.get("icon_source", "auto"), self.config.get("icon_fix_cast", True), self.config.get("icon_item_source", "game"))
+            IconManager.configure(self.config.get("icon_source", "auto"), self.config.get("icon_fix_cast", False), self.config.get("icon_item_source", "auto"))
         if key == "patch_signatures" and self.applier:
             self.applier.gameinfo.sign = (value == "true")
         if self.window:

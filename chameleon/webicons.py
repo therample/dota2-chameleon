@@ -38,7 +38,8 @@ PROJECT_UA = "Dota2Chameleon/{version} (+https://github.com/)"
 MISS_TTL = 7 * 24 * 3600          # a miss is retried after a week, not next second
 MIN_PICTURE = 400                 # smaller than this is not an icon
 MAX_PICTURE = 512 * 1024
-ECON_SIZE = "256fx256f"           # the size asked off the economy CDN
+ECON_SIZE = "256x256"             # the clean size: colours and transparency as the item has them
+ECON_FILL = "256fx256f"           # the filled size: only when the clean one is refused
 
 _WS = re.compile(r"[\s\x0b\x0c\xa0\u2028\u2029]+")
 # an economy CDN hash: base64url-ish, no slash, with an optional size suffix
@@ -135,6 +136,11 @@ def liq_image_url(answer: dict, name: str = "") -> Optional[str]:
     return first
 
 
+def fill_variant(url: str) -> Optional[str]:
+    """The same economy picture in the filled size (a fallback for when the clean size is refused)."""
+    return url.replace(f"/{ECON_SIZE}", f"/{ECON_FILL}") if url.endswith(f"/{ECON_SIZE}") else None
+
+
 def market_alt_url(url: str) -> Optional[str]:
     """The same market picture on the mirror CDN (for when one of them refuses)."""
     if "community.akamai.steamstatic.com" in url:
@@ -201,7 +207,7 @@ def project_ua(app_version: str = "16.0") -> str:
     return PROJECT_UA.format(version=app_version)
 
 
-def source_plan(name: str, app_version: str = "16.0", with_render: bool = True) -> List[Tuple[str, str, str]]:
+def source_plan(name: str, app_version: str = "16.0", with_render: bool = False) -> List[Tuple[str, str, str]]:
     """
     Every ask for one item, in order: (url, user-agent, how to read the answer).
       "raw"       -> the answer IS the picture;
@@ -210,20 +216,20 @@ def source_plan(name: str, app_version: str = "16.0", with_render: bool = True) 
       "liq"       -> Liquipedia's allimages JSON: the first file URL is the picture.
     The plan is walked one ask at a time (icons.py spaces them out); the first answer that
     sniffs as a picture wins. A remembered hit's URL is asked first, straight as a picture.
+    The market's old JSON search (MARKET_RENDER) is NOT asked any more: the endpoint answers
+    404 to everything (checked from a clean network), so it only burned a second per item.
     """
     s = _WS.sub(" ", (name or "")).strip()
     if not s:
         return []
-    out: List[Tuple[str, str, str]] = []
-    if with_render:                    # the JSON search first: one small answer, exact name match
-        out.append((MARKET_RENDER.format(name=quote_plus_space(s)), BROWSER_UA, "render"))
-    out.append((MARKET_LISTING.format(name=quote(s)), BROWSER_UA, "listing"))
-    out.append((MARKET_SEARCH.format(name=quote_plus_space(s)), BROWSER_UA, "search"))
-    out.append((LIQ_API + "?" + quote_pairs(
-        [("action", "query"), ("list", "allimages"),
-         ("aiprefix", "Cosmetic_icon_" + _liq_prefix(s)), ("ailimit", "10"), ("format", "json")]),
-        project_ua(app_version), "liq"))
-    return out
+    return [
+        (MARKET_LISTING.format(name=quote(s)), BROWSER_UA, "listing"),
+        (MARKET_SEARCH.format(name=quote_plus_space(s)), BROWSER_UA, "search"),
+        (LIQ_API + "?" + quote_pairs(
+            [("action", "query"), ("list", "allimages"),
+             ("aiprefix", "Cosmetic_icon_" + _liq_prefix(s)), ("ailimit", "10"), ("format", "json")]),
+         project_ua(app_version), "liq"),
+    ]
 
 
 def quote_plus_space(s: str) -> str:

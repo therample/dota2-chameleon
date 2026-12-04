@@ -20,7 +20,6 @@ class ChameleonWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumSize(1000, 640)
         self.resize(1200, 800)
         self.config = self.load_config()
@@ -29,7 +28,7 @@ class ChameleonWindow(QMainWindow):
         self.bridge.config = self.config
         self.bridge.rpc.configure(self.config.get('discord_rpc', True), self.config.get('language', 'en'))
         IconManager._hub()                       # QObjects for icons must be created in the GUI thread
-        IconManager.configure(self.config.get('icon_source', 'auto'), self.config.get('icon_fix_cast', True), self.config.get('icon_item_source', 'game'))
+        IconManager.configure(self.config.get('icon_source', 'auto'), self.config.get('icon_fix_cast', False), self.config.get('icon_item_source', 'auto'))
         self.bridge._connect_icons()
         self.setup_ui()
         self.db_loaded_signal.connect(self._on_db_loaded)
@@ -52,11 +51,16 @@ class ChameleonWindow(QMainWindow):
     def setup_ui(self):
         central = QWidget(); self.setCentralWidget(central)
         central.setObjectName("centralWidget")
-        central.setStyleSheet("#centralWidget { background: transparent; }")
+        # An OPAQUE dark window. The old transparent page over a translucent frameless window is
+        # the classic QtWebEngine flicker: on many Windows GPU drivers the web texture's alpha
+        # channel comes back with garbage, and random blocks of the page flash or show whatever
+        # sits behind the window. Opaque surfaces never composite with the desktop, so nothing
+        # can bleed through - the interface keeps its look (the page paints the same dark tone).
+        central.setStyleSheet("#centralWidget { background: #070707; }")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(central); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(0)
         self.web_view = QWebEngineView()
-        self.web_view.page().setBackgroundColor(Qt.GlobalColor.transparent)
-        self.web_view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.web_view.page().setBackgroundColor(QColor("#070707"))
         self.web_channel = QWebChannel()
         self.web_channel.registerObject("chameleon", self.bridge)
         self.web_view.page().setWebChannel(self.web_channel)
@@ -98,6 +102,7 @@ class ChameleonWindow(QMainWindow):
 
 
 def main():
+    sys.setswitchinterval(0.001)      # worker threads (icons, builds) share the GIL with the window thread: switch often, or the window stutters
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setFont(QFont("Segoe UI", 10))

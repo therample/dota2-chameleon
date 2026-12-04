@@ -9,6 +9,7 @@ from .slots import *
 from .models import *
 from .resolver import *
 from .extras import *
+from . import kinetic
 # ==============================================================================
 # SKIN DATABASE
 # ==============================================================================
@@ -37,9 +38,16 @@ class SkinDatabase:
         self.announcers: Dict[str, SkinItem] = {}
         self.mega_kills: Dict[str, SkinItem] = {}
         self.resource_resolver: Optional[ResourceResolver] = None
+        # the game's real kinetic gems (items_game's top-level asset_modifiers registry), and the
+        # activity modifiers each hero's model carries (lazy: one model read per hero, cached)
+        self.kinetic_registry: Dict[str, dict] = {}
+        self._kinetic_modifiers: Dict[str, Set[str]] = {}
         self._items_game_data: Optional[dict] = None
+        self._asset_modifiers_table: dict = {}
+        self.item_sets: Dict[str, List[str]] = {}
         self.slot_resolver = DynamicSlotResolver()
         self.localization: Dict[str, str] = {}
+        self.localization_en: Dict[str, str] = {}
         self.item_language = "english"
         self.hero_files: Dict[str, str] = {}
 
@@ -96,7 +104,16 @@ class SkinDatabase:
     def _ensure_vpks_loaded(self):
         if self.vpk_readers: return
         if not self.game_dir.exists(): return
+        # the game's own paks first (biggest first), then every LANGUAGE folder's voice pak:
+        # Dota ships the announcer / mega-kill voice and the pack sound-event scripts in
+        # game/dota_<lang>/pak01_dir.vpk, not in the main pak - without those readers the pack's
+        # sounds are invisible and a voice swap silently matched nothing (d2mm mounts the same
+        # folder through the game's own search paths).
         vpk_files = sorted(self.game_dir.glob("*_dir.vpk"), key=lambda p: p.stat().st_size, reverse=True)
+        for folder in sorted(self.dota_path.glob("game/dota_*")):
+            if not folder.is_dir() or folder.name == self.game_dir.name:
+                continue
+            vpk_files.extend(sorted(folder.glob("pak01_dir.vpk")))
         for vpk_path in vpk_files:
             reader = VPKReader(vpk_path)
             if reader.files: self.vpk_readers.append(reader)
@@ -160,6 +177,9 @@ class SkinDatabase:
         if not self.vpk_readers: return
         try:
             tokens = self._load_tokens("english")
+            # the ENGLISH tokens on their own: the web icon sources (the market, the wiki) are
+            # English-only, so a localized name must never be sent there
+            self.localization_en = dict(tokens)
             if self.item_language and self.item_language != "english":
                 over = self._load_tokens(self.item_language)
                 tokens.update({k: v for k, v in over.items() if v})      # english stays as fallback
@@ -170,9 +190,11 @@ class SkinDatabase:
             log.error(f"Error parsing localization: {e}")
 
     def _parse_hero_models(self):
-        """Extracts Model paths for each hero from npc_heroes.txt."""
+        """Extracts Model paths for each hero from npc_heroes.txt. A cache file that exists but
+        reads into nothing (a broken extraction of an older run) is re-extracted, not trusted:
+        an empty hero_models table quietly cost every hero its kinetic gems."""
         heroes_path = CACHE_DIR / "npc_heroes.txt"
-        if not heroes_path.exists():
+        if not heroes_path.exists() or heroes_path.stat().st_size < 200:
             self._ensure_vpks_loaded()
             if not self.vpk_readers: return
             heroes_file = None
@@ -204,6 +226,11 @@ class SkinDatabase:
             log.error(f"Error parsing hero models: {e}")
 
     def _build_dynamic_slot_map(self):
+        cached = getattr(self, "_cached_slot_map", None)
+        if cached:                                        # saved with the database: no 9 MB re-parse on every start
+            self.slot_resolver.hero_slots = {h: {s: list(ids) for s, ids in sl.items()} for h, sl in cached.items()}
+            self._cached_slot_map = None
+            return
         items_path = CACHE_DIR / "items_game.txt"
         if not items_path.exists(): return
         try:
@@ -219,6 +246,9 @@ class SkinDatabase:
                 data = json.load(f)
             self.rarities = data.get("rarities", {})
             self.qualities = data.get("qualities", {})
+            self._asset_modifiers_table = data.get("asset_modifiers_table") or {}
+            self._cached_slot_map = data.get("slot_map") or {}
+            self.item_sets = data.get("item_sets") or {}
             for name, item_data in data.get("items", {}).items():
                 used_by = item_data.get("used_by_heroes", [])
                 used_by_hero = used_by[0] if isinstance(used_by, list) and used_by else (used_by if isinstance(used_by, str) else "")
@@ -369,6 +399,16 @@ class SkinDatabase:
         self._items_game_data = data
         root = data.get("items_game", data)
         if not isinstance(root, dict): root = {}
+        # the REAL kinetic gems: the top-level asset_modifiers registry (see kinetic.py)
+        self.kinetic_registry = kinetic.gem_registry(root)
+        self.item_sets = {}
+        sets = root.get("item_sets")
+        if isinstance(sets, dict):
+            for sname, sv in sets.items():
+                its = sv.get("items") if isinstance(sv, dict) else None
+                if isinstance(its, dict):
+                    self.item_sets[str(sname)] = [str(k) for k in its]
+        self._asset_modifiers_table = root.get("asset_modifiers") if isinstance(root.get("asset_modifiers"), dict) else {}
         items = root.get("items", {})
         if not isinstance(items, dict): return
         
@@ -771,32 +811,47 @@ class SkinDatabase:
         npc_heroes.txt, with `#base "heroes/<file>.txt"` includes expanded. Newer Dota versions keep one file per hero;
         without this the master file has no hero blocks, so attributes/models were empty (attribute filter dead).
         `self.hero_files[hero]` remembers which pak file a hero came from (needed to patch its model).
+
+        The `#base` lines sit at the TOP LEVEL of the master file (current layout, followed by a small
+        "DOTAHeroes" { "Version" } block); older layouts keep them INSIDE the DOTAHeroes block. Both places
+        are expanded - reading only the DOTAHeroes block lost every hero of a current install, which is why
+        arcana/persona hero models never reached the mod.
         """
         data = KeyValueParser(content).parse()
-        root = data.get("DOTAHeroes", data)
-        if not isinstance(root, dict):
+        if not isinstance(data, dict):
             return {}
+        own = data.get("DOTAHeroes")
+        sources = [data] + ([own] if isinstance(own, dict) else [])
         merged: dict = {}
         self.hero_files = {}
-        for k, v in root.items():
-            if kv_base(k) in ("#base", "#include") and isinstance(v, str):
-                rel = v.replace("\\", "/").lstrip("/")
-                path = rel.lower() if rel.lower().startswith("scripts/") else ("scripts/npc/" + rel.lower())
-                raw = None
-                for reader in self.vpk_readers:
-                    if path in reader.files:
-                        raw = reader.extract_to_bytes(path)
-                        break
-                if not raw:
-                    continue
-                sub = KeyValueParser(raw.decode("utf-8", errors="ignore")).parse()
-                subroot = sub.get("DOTAHeroes", sub)
-                for hk, hv in subroot.items():
-                    if isinstance(hv, dict):
-                        merged[hk] = hv
-                        self.hero_files[hk] = path
-            else:
-                merged[k] = v
+
+        def expand_base(rel_value: str):
+            rel = rel_value.replace("\\", "/").lstrip("/")
+            path = rel.lower() if rel.lower().startswith("scripts/") else ("scripts/npc/" + rel.lower())
+            raw = None
+            for reader in self.vpk_readers:
+                if path in reader.files:
+                    raw = reader.extract_to_bytes(path)
+                    break
+            if not raw:
+                return
+            sub = KeyValueParser(raw.decode("utf-8", errors="ignore")).parse()
+            subroot = sub.get("DOTAHeroes", sub)
+            if not isinstance(subroot, dict):
+                return
+            for hk, hv in subroot.items():
+                if isinstance(hv, dict):
+                    merged[hk] = hv
+                    self.hero_files[hk] = path
+
+        for block in sources:
+            for k, v in block.items():
+                if kv_base(k) in ("#base", "#include") and isinstance(v, str):
+                    expand_base(v)
+                elif k == "DOTAHeroes":
+                    continue                    # handled as its own source above
+                else:
+                    merged.setdefault(k, v)
         return merged
 
     def _parse_heroes(self, content: str):
@@ -845,7 +900,7 @@ class SkinDatabase:
     ]
     # categories whose items may carry used_by_heroes and still belong in the (hero-less) catalog
     HERO_AGNOSTIC = {"head_effects", "teleport_effects", "blink_effects", "death_effects",
-                     "courier_effects", "statues", "gems", "shaders"}
+                     "courier_effects", "gems", "shaders"}
     # (category, field, mode, tokens)   field: prefab | slot | type | any ; mode: eq | has | end
     CATEGORY_RULES = [
         # names taken from real `diagnose --categories` output
@@ -877,9 +932,12 @@ class SkinDatabase:
         ("loadings", "any", "eq", ("loading_screen",)),
         ("versus", "any", "has", ("versus",)),
         ("music", "any", "has", ("music", "soundtrack")),
-        ("mega_kills", "any", "has", ("mega_kill",)),
-        ("announcers", "any", "eq", ("announcer",)),
         ("multikill_banners", "any", "has", ("multikill", "multi_kill", "kill_banner", "killbanner")),
+        # a mega-kills pack also carries prefab "announcer": check its own slot AND its name before
+        # the plain announcer rule can claim it (real data: "Mega-Kills: Axe", prefab announcer, slot mega_kills)
+        ("mega_kills", "any", "has", ("mega_kill", "megakill")),
+        ("mega_kills", "name", "has", ("mega-kill", "mega kill", "megakill", "mega_kill")),
+        ("announcers", "any", "eq", ("announcer",)),
     ]
     # things that are containers / tools / gifts, never skins: treasure chests, bundles, keys ... (they often have "music" in the name)
     # whole WORDS of the prefab / type name that mark an item as no skin (chests, tools, tickets ...). Whole words, not substrings:
@@ -907,6 +965,25 @@ class SkinDatabase:
     EXT_HINTS = [("shaders", (".vpost",))]
     # any string inside the item (not just modifiers) that points at post-processing / colour-correction data
     PATH_HINTS = [("shaders", (".vpost", "/correction/", "color_correction", "/postprocessing/", "colorcorrection"))]
+
+    def persona_parts(self, hero: str, persona_name: str) -> List[str]:
+        """
+        A persona that is a SET, not one big item: the other cosmetics of the same set that belong to this hero and sit in a normal slot
+        (they are put on together with the persona selector).
+        """
+        out: List[str] = []
+        for names in (getattr(self, "item_sets", None) or {}).values():
+            if persona_name not in names:
+                continue
+            for n in names:
+                it = self.items.get(n)
+                if not it or n == persona_name or n in out or it.is_persona or it.is_arcana:
+                    continue
+                if hero not in ((it.raw_item_data or {}).get("used_by_heroes") or {}) and it.used_by_hero != hero:
+                    continue
+                if looks_like_loadout_slot(it.item_slot) and not self._not_a_skin(it) and not self._is_taunt(it):
+                    out.append(n)
+        return out
 
     def _not_a_skin(self, item: SkinItem) -> bool:
         raw = item.raw_item_data or {}
@@ -976,7 +1053,9 @@ class SkinDatabase:
         typ = str(raw.get("item_type_name", "")).lower().replace("#dota_wearabletype_", "")
         if self._skin_blocked(prefabs + [typ]):
             return None                         # a treasure chest / bundle / key is not a skin, whatever its name says
-        field = {"prefab": prefabs, "slot": [slot], "type": [typ], "any": prefabs + [slot, typ]}
+        name_lower = f"{item.name} {item.localized_name or ''}".lower()
+        field = {"prefab": prefabs, "slot": [slot], "type": [typ],
+                 "any": prefabs + [slot, typ], "name": [name_lower]}
         for cat, fld, mode, tokens in self.CATEGORY_RULES:
             if self._rule_hit(field[fld], mode, tokens):
                 return cat
@@ -1020,6 +1099,7 @@ class SkinDatabase:
     def _categorize_items(self):
         self.categories: Dict[str, Dict[str, SkinItem]] = {c: {} for _, cs in self.CATEGORY_GROUPS for c in cs}
         self.categories["gems"] = {}                    # not a catalog tab: offered on the hero page
+        self._catalog_names_cache = None                # rebuilt lazily, from the new categories
         self.taunts.clear(); self.bugged_items.clear()
         real = [i for i in self.items.values() if "default_item" not in i.prefab.split() and not i.name.lower().startswith("default")]
         named = sum(1 for i in real if i.localized_name not in ("", i.name))
@@ -1066,6 +1146,25 @@ class SkinDatabase:
         hay = f"{g.name} {g.localized_name} {(g.raw_item_data or {}).get('item_type_name', '')}".lower()
         return any(w in hay for w in ("prismatic", "ethereal", "kinetic", "unusual"))
 
+    @staticmethod
+    def _is_taunt_gem_item(g: SkinItem) -> bool:
+        """A socket gem that only changes a TAUNT: the game lists them like any other gem
+        ("Kinetic: Techies Taunt ..."), but a taunt plays only while one is equipped - offering
+        such a gem only put random taunts in the list."""
+        raw = g.raw_item_data or {}
+        hay = f"{g.name} {g.localized_name or ''} {raw.get('item_type_name', '')}".lower()
+        if "taunt" in hay:
+            return True
+        vis = raw.get("visuals", {})
+        if isinstance(vis, dict):
+            for k, v in vis.items():
+                if not (is_modifier_key(k) and isinstance(v, dict)):
+                    continue
+                asset = f"{v.get('asset', '')} {v.get('modifier', '')}".lower()
+                if "act_dota_taunt" in asset or "taunt" in asset:
+                    return True
+        return False
+
     def _gem_heroes(self, gem: SkinItem) -> Set[str]:
         raw = gem.raw_item_data or {}
         heroes: Set[str] = set()
@@ -1077,9 +1176,131 @@ class SkinDatabase:
         for h, hd in self.heroes.items():
             short = h.replace("npc_dota_hero_", "")
             disp = str(hd.get("display_name", "")).lower()
-            if f"hero_{short}" in blob or f"/{short}/" in blob or short in label or (len(disp) > 4 and disp in label):
+            # whole words only: a substring match is what made gems of OTHER heroes appear
+            # ("techies" inside "antechnies", "void" inside "avoidance" ...)
+            words = set(re.findall(r"[a-z0-9]+", label))
+            if (f"hero_{short}" in blob or f"/{short}/" in blob or short in words
+                    or (len(disp) > 4 and re.search(r"\b" + re.escape(disp) + r"\b", label))):
                 heroes.add(h)
         return heroes
+
+    def _ensure_kinetic_registry(self):
+        """The gem registry from the parsed items_game, or the cached one (JSON-loaded database)."""
+        if self.kinetic_registry:
+            return
+        table = getattr(self, "_asset_modifiers_table", None)
+        if table:
+            self.kinetic_registry = kinetic.gem_registry({"asset_modifiers": table})
+            return
+        if self._items_game_data:
+            root = self._items_game_data.get("items_game", self._items_game_data)
+            self.kinetic_registry = kinetic.gem_registry(root if isinstance(root, dict) else {})
+            return
+        path = CACHE_DIR / "items_game.txt"
+        if path.exists():
+            try:
+                self._parse_items_registry_only(path.read_text(encoding="utf-8", errors="ignore"))
+            except Exception as ex:
+                log.warning("kinetic registry not read: %s", ex)
+
+    def _parse_items_registry_only(self, content: str):
+        data = KeyValueParser(content).parse()
+        root = data.get("items_game", data)
+        self.kinetic_registry = kinetic.gem_registry(root if isinstance(root, dict) else {})
+
+    def _lower_files_map(self) -> Dict[str, str]:
+        """lower-case path -> the path as the VPK really keeps it, over every reader. VPK paths
+        are case-sensitive while the tables that name them are not always, so a model the exact
+        look-up missed is still found by its lower-case spelling."""
+        got = getattr(self, "_lower_map", None)
+        if got is None:
+            got = {}
+            for reader in self.vpk_readers:
+                for p in reader.files:
+                    got.setdefault(p.lower(), p)
+            self._lower_map = got
+        return got
+
+    def _hero_model_modifiers(self, hero_name: str) -> Optional[Set[str]]:
+        """
+        The activity modifiers the hero's own compiled model carries - the animations the game's
+        kinetic gems unlock. This is what says a kinetic gem 'exists' for a hero (items_game's
+        registry never says whose a gem is), so a read that could not happen must not be
+        remembered as "the hero has none": an unknown (None) stays out of the cache and the
+        next call tries again (the VPKs may still be loading). The model is found by its exact
+        path and by its lower-case spelling - a plain "path in reader.files" is the look-up that
+        used to come back empty and quietly cost a hero its kinetics.
+        """
+        got = self._kinetic_modifiers.get(hero_name)
+        if got is not None:
+            return got
+        out: Optional[Set[str]] = None
+        model = (self.hero_models or {}).get(hero_name, "")
+        if model and self.vpk_readers:
+            path = model.lower()
+            if not path.endswith("_c"):
+                path += "_c"
+            raw = b""
+            for reader in self.vpk_readers:            # the exact path first, like the game loads it
+                if path in reader.files:
+                    raw = reader.extract_to_bytes(path) or b""
+                    if raw:
+                        break
+            if not raw:                                # then the lower-case spelling of every reader
+                real = self._lower_files_map().get(path)
+                if real:
+                    for reader in self.vpk_readers:
+                        if real in reader.files:
+                            raw = reader.extract_to_bytes(real) or b""
+                            if raw:
+                                break
+            if raw:
+                try:
+                    out = kinetic.model_modifiers(raw)
+                except Exception as ex:
+                    log.warning("kinetic: %s's model could not be parsed: %s", hero_name, ex)
+                    out = None
+        if out is None:
+            return None                               # unknown: never cached, retried next time
+        self._kinetic_modifiers[hero_name] = out
+        return out
+
+    def hero_kinetics(self, hero_name: str) -> List[dict]:
+        """The kinetic gems this hero's model really carries (see kinetic.hero_kinetics). The
+        model is the only source of truth; when it could not be read the list is empty for now
+        and the read is retried on the next call - an unknown must not quietly cost a hero its
+        kinetics forever."""
+        self._ensure_kinetic_registry()
+        if not self.kinetic_registry:
+            return []
+        return kinetic.hero_kinetics(self._hero_model_modifiers(hero_name), self.kinetic_registry,
+                                      self.localization, hero_name)
+
+    def kinetic_gem(self, gem_key: str) -> Optional[dict]:
+        """A registry gem by its key ('rampant') or its pick name ('kinetic-rampant')."""
+        self._ensure_kinetic_registry()
+        key = str(gem_key or "").lower()
+        if key.startswith("kinetic-"):
+            key = key[len("kinetic-"):]
+        return self.kinetic_registry.get(key)
+
+    def english_name(self, item: SkinItem) -> str:
+        """
+        The item's ENGLISH display name - what the Steam market and the Dota wiki know it by.
+        The interface language may be anything, but the web picture sources are English-only,
+        which is why a localized name never found an icon there.
+        """
+        raw = item.raw_item_data or {}
+        token = str(raw.get("item_name", "") or "")
+        if token.startswith("#"):
+            got = self.localization_en.get(token[1:], "")
+            if got:
+                return got
+            got = self.localization.get(token[1:], "")
+            if got:
+                return got
+        loc = item.localized_name or ""
+        return loc if loc and not loc.startswith("#") else item.name
 
     def effect_gems(self) -> List[SkinItem]:
         """All gems that actually change something (stat-only gems have no modifiers and are never offered)."""
@@ -1094,7 +1315,8 @@ class SkinDatabase:
         return next((w for w in self.GEM_WORDS if w in hay), "")
 
     def hero_gem_mods(self, hero_name: str, word: str) -> Dict[str, dict]:
-        """Modifiers of the hero's own items that mention the gem word (kinetic animations, prismatic / ethereal effects)."""
+        """Modifiers of the hero's own items that mention the gem word (kinetic animations, prismatic / ethereal effects).
+        Taunt modifiers are never taken: they play only while a taunt is equipped."""
         out: Dict[str, dict] = {}
         for iname in (self.heroes.get(hero_name) or {}).get("items", []):
             it = self.items.get(iname)
@@ -1102,8 +1324,12 @@ class SkinDatabase:
             if not isinstance(vis, dict):
                 continue
             for k, v in vis.items():
-                if is_modifier_key(k) and isinstance(v, dict) and word in json.dumps(v).lower():
-                    out["asset_modifier\x01%d" % len(out)] = v
+                if not (is_modifier_key(k) and isinstance(v, dict) and word in json.dumps(v).lower()):
+                    continue
+                asset = f"{v.get('asset', '')} {v.get('modifier', '')}".lower()
+                if "taunt" in asset:
+                    continue                       # a taunt animation never plays from a default item
+                out["asset_modifier\x01%d" % len(out)] = v
         return out
 
     COLOR_TAG = re.compile(r"\b(\d{1,3}),\s?(\d{1,3}),\s?(\d{1,3})\b")
@@ -1117,59 +1343,40 @@ class SkinDatabase:
         return ""
 
     def get_hero_gems(self, hero_name: str) -> List[SkinItem]:
-        """Only gems the hero is made for: tied to the hero (id / particle paths) or the hero has items that change with that gem."""
+        """
+        Only gems the hero is made for: tied to the hero (id / particle path), the hero has items that change
+        with that gem, or the hero has an ARCANA (Prismatic / Ethereal / Kinetic / Unusual gems socket into
+        arcanas - Terrorblade, Techies and the others - even when items_game carries no effect data for them).
+        """
         if not hasattr(self, "_gem_support"):
             self._gem_support = {}
         out = []
         for g in self.categories.get("gems", {}).values():
+            if self._is_taunt_gem_item(g):
+                continue                       # a gem that only changes a taunt is not offered
             w = self.gem_word(g)
             tied = hero_name in self._gem_heroes(g)
             if not w and not tied:
                 continue
             key = (hero_name, w or g.name)
             if key not in self._gem_support:
-                self._gem_support[key] = tied or bool(self.hero_gem_mods(hero_name, w))
+                self._gem_support[key] = (tied or bool(self.hero_gem_mods(hero_name, w))
+                                          or (w in ("prismatic", "ethereal", "kinetic", "unusual") and self._hero_has_arcana(hero_name)))
             if self._gem_support[key]:
                 out.append(g)
         return sorted(out, key=lambda g: g.localized_name or g.name)
 
-    def effect_gems(self) -> List[SkinItem]:
-        """All gems that actually change something (stat-only gems have no modifiers and are never offered)."""
-        return sorted((g for g in self.categories.get("gems", {}).values() if self._has_effect(g) or self._colour_gem(g)),
-                      key=lambda g: g.localized_name or g.name)
-
-    def gem_word(self, g: SkinItem) -> str:
-        hay = f"{g.name} {g.localized_name} {(g.raw_item_data or {}).get('item_type_name', '')}".lower()
-        return next((w for w in self.GEM_WORDS if w in hay), "")
-
-    def hero_gem_mods(self, hero_name: str, word: str) -> Dict[str, dict]:
-        """Modifiers of the hero's own items that mention the gem word (kinetic animations, prismatic / ethereal effects)."""
-        out: Dict[str, dict] = {}
-        for iname in (self.heroes.get(hero_name) or {}).get("items", []):
-            it = self.items.get(iname)
-            vis = ((it.raw_item_data or {}).get("visuals", {})) if it else {}
-            if not isinstance(vis, dict):
-                continue
-            for k, v in vis.items():
-                if is_modifier_key(k) and isinstance(v, dict) and word in json.dumps(v).lower():
-                    out["asset_modifier\x01%d" % len(out)] = v
-        return out
-
-    def get_hero_gems(self, hero_name: str) -> List[SkinItem]:
-        """Only gems the hero is made for: it has items that change with that gem (kinetic animations, prismatic ...)."""
-        if not hasattr(self, "_gem_support"):
-            self._gem_support = {}
-        out = []
-        for g in self.categories.get("gems", {}).values():
-            w = self.gem_word(g)
-            if not w:
-                continue
-            key = (hero_name, w)
-            if key not in self._gem_support:
-                self._gem_support[key] = bool(self.hero_gem_mods(hero_name, w)) or hero_name in self._gem_heroes(g)
-            if self._gem_support[key]:
-                out.append(g)
-        return sorted(out, key=lambda g: g.localized_name or g.name)
+    def _hero_has_arcana(self, hero_name: str) -> bool:
+        """The hero owns a real arcana (what a Prismatic / Ethereal / Kinetic gem sockets into)."""
+        if not hasattr(self, "_arcana_heroes"):
+            arcana: Set[str] = set()
+            for it in self.items.values():
+                if it.is_arcana and it.used_by_hero and it.used_by_hero in self.heroes:
+                    raw = it.raw_item_data or {}
+                    if str(raw.get("image_inventory") or "") or self.sibling_icon(it):
+                        arcana.add(it.used_by_hero)
+            self._arcana_heroes = arcana
+        return hero_name in self._arcana_heroes
 
     def sibling_icon(self, item: SkinItem) -> str:
         """Icon of another item with the same name (the game lists some items twice, one copy without a picture)."""
@@ -1197,6 +1404,9 @@ class SkinDatabase:
         database = {
             "meta": {"item_language": self.item_language, "game_sig": self._game_signature(), "generated": datetime.now().isoformat(), "total_items": len(self.items), "total_heroes": len(self.heroes), "version": APP_VERSION},
             "rarities": self.rarities, "qualities": self.qualities, "heroes": self.heroes, "items": {},
+            "asset_modifiers_table": getattr(self, "_asset_modifiers_table", None) or {},
+            "item_sets": getattr(self, "item_sets", None) or {},
+            "slot_map": self.slot_resolver.hero_slots,
         }
         for name, item in self.items.items():
             database["items"][name] = {
@@ -1222,8 +1432,10 @@ class SkinDatabase:
                 "internal_name": getattr(item, 'internal_name', ''), "localized_name": getattr(item, 'localized_name', ''),
                 "raw_item_data": item.raw_item_data,
             }
-        with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(database, f, ensure_ascii=False)
+        blob = json.dumps(database, ensure_ascii=False, separators=(",", ":"))      # C encoder: several times faster than json.dump
+        tmp = DATA_FILE.with_suffix(".tmp")
+        tmp.write_text(blob, encoding="utf-8")
+        tmp.replace(DATA_FILE)                                                     # a half-written cache can never be read
         log.info(f"Database saved: {DATA_FILE}")
 
     def get_hero_skins(self, hero_name: str) -> List[SkinItem]:
@@ -1247,6 +1459,16 @@ class SkinDatabase:
     HIDDEN_PREFABS = {"default_item", "bundle", "base", "fountain"}
     categories: Dict[str, Dict[str, "SkinItem"]] = {}
 
+    @property
+    def _catalog_names(self) -> frozenset:
+        """Every item name that sits in a catalog category (gems aside). Cached: the hero page
+        asked it once per item, and the categories do not change while the app runs."""
+        cached = getattr(self, "_catalog_names_cache", None)
+        if cached is None:
+            cached = self._catalog_names_cache = frozenset(
+                name for cat, items in self.categories.items() if cat != "gems" for name in items)
+        return cached
+
     def is_system_item(self, item: SkinItem, strict: bool = True) -> bool:
         """Internal / placeholder entries that must never be offered as skins (raw names, defaults, bundles ...).
         strict=False (catalog categories) does NOT hide items just because their name is missing in the localization:
@@ -1266,16 +1488,17 @@ class SkinDatabase:
                        that has cosmetics (so a hero with only an offhand default still shows "weapon")
           arcanas / personas / taunts -> [items]
         """
-        out = {"slots": [], "arcanas": [], "personas": [], "taunts": [], "gems": []}
+        out = {"slots": [], "arcanas": [], "personas": [], "taunts": [], "gems": [], "kinetics": []}
         hero = self.heroes.get(hero_name)
         if not hero:
             return out
         by_slot: Dict[str, list] = {s: [] for s in self.slot_resolver.loadout_slots(hero_name)}
+        catalog_names = self._catalog_names
         for item_name in hero["items"]:
             item = self.items.get(item_name)
             if not item or self.is_system_item(item):
                 continue
-            if any(item_name in v for c, v in self.categories.items() if c != "gems"):
+            if item_name in catalog_names:
                 continue                       # catalog items (effects, statues, emblems ...) are not hero cosmetics
             prefab = item.prefab.lower().strip()
             slot = (item.item_slot or "").strip()
@@ -1295,6 +1518,31 @@ class SkinDatabase:
             if by_slot[slot]:
                 out["slots"].append({"slot": slot, "title": slot_title(slot), "items": by_slot[slot]})
         out["gems"] = self.get_hero_gems(hero_name)
+        out["kinetics"] = self.hero_kinetics(hero_name)
+        return out
+
+    def showcase_items(self) -> List[SkinItem]:
+        """
+        The pool the Home page's подборка draws from: wearable hero cosmetics of the top
+        rarities (arcanas, personas, immortals, legendaries, ancients). Taunts, couriers,
+        wards, loading screens, gems, music and the rest of the side content are NOT skins
+        and never make it in - a taunt among the featured skins was the loudest offender.
+        """
+        from .slots import NON_LOADOUT_SLOTS
+        out: List[SkinItem] = []
+        for item in self.items.values():
+            if not item.used_by_hero or self.is_system_item(item):
+                continue
+            top = (item.is_arcana or item.is_persona
+                   or str(item.rarity).lower().replace("rarity_", "") in ("immortal", "legendary", "ancient"))
+            if not top:
+                continue
+            if self._is_taunt(item) or self._not_a_skin(item):
+                continue
+            slot = str(item.item_slot or "").lower()
+            if slot in NON_LOADOUT_SLOTS or (not slot and not (item.is_arcana or item.is_persona)):
+                continue                     # couriers, wards, music, screens ... are no skins
+            out.append(item)
         return out
 
     def get_item(self, item_name: str) -> Optional[SkinItem]:

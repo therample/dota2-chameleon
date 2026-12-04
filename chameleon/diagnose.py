@@ -18,7 +18,7 @@ from .database import SkinDatabase
 from .applier import SkinApplier
 from .itemdef import modifiers_by_type, particle_replacements, collect_paths, style_ids, resolve_prefabs, flatten_style
 from .kv import kv_base
-from .iconsrc import IconSource, candidates_from_inventory_path
+from .iconsrc import IconSource, candidates_from_inventory_path, _clean
 from .vtex import describe_vtex_c
 
 
@@ -73,6 +73,43 @@ def categories(dota: Path) -> int:
     return 0
 
 
+def icon_report(db, sample: int = 150) -> str:
+    """How well the picture lookup does on THIS game: where each item's icon is found, and what cannot be found at all."""
+    import random
+    src = IconSource(db.vpk_readers)
+    rows = [(i, str((i.raw_item_data or {}).get("image_inventory") or i.icon_path or "")) for i in db.items.values()]
+    with_path = [(i, p) for i, p in rows if p and p.lower() not in ("none", "null")]
+    counts = {"exact": 0, "same folder": 0, "same file name": 0, "none": 0}
+    lost = []
+    for it, path in with_path:
+        base = _clean(path)
+        tried = candidates_from_inventory_path(path)
+        if any(src._find(c) for c in tried):
+            counts["exact"] += 1
+        elif "/" in base and src._same_folder_pick(base):
+            counts["same folder"] += 1
+        elif src._stem_pick(base):
+            counts["same file name"] += 1
+        else:
+            counts["none"] += 1
+            lost.append((it.name, path))
+    random.seed(7)
+    probe = random.sample(with_path, min(sample, len(with_path)))
+    bad = []
+    for it, path in probe:
+        e = src.explain(path)
+        if e["used"] and not e["decodes"]:
+            bad.append((it.name, e["used"]))
+    lines = [f"Items: {len(rows)}, with an icon path: {len(with_path)}, without: {len(rows) - len(with_path)}",
+             "Where the picture is found: " + ", ".join(f"{k} {v}" for k, v in counts.items()),
+             f"Decode test on {len(probe)} items: {len(probe) - len(bad)} ok, {len(bad)} cannot be read"]
+    for n, u in bad[:15]:
+        lines.append(f"  unreadable: {n}  <- {u}")
+    for n, pth in lost[:25]:
+        lines.append(f"  no picture: {n}  ({pth})")
+    return "\n".join(lines)
+
+
 def main(argv=None):
     argv = argv or sys.argv[1:]
     if len(argv) < 2:
@@ -80,6 +117,16 @@ def main(argv=None):
         return 2
     if argv[1] == "--categories":
         return categories(Path(argv[0]))
+    if argv[1] == "--icons":
+        db = SkinDatabase(Path(argv[0]))
+        if not db.initialize():
+            print("Could not load the game database")
+            return 1
+        report = icon_report(db, int(argv[2]) if len(argv) > 2 else 150)
+        print(report)
+        Path("icon_report.txt").write_text(report, encoding="utf-8")
+        print("\nwritten to icon_report.txt")
+        return 0
     if argv[1] == "--find" and len(argv) >= 3:
         return find_items(Path(argv[0]), argv[2])
     dota, query = Path(argv[0]), argv[1].lower()
@@ -107,12 +154,12 @@ def main(argv=None):
         for old, new in particle_replacements(vis):
             print(f"  replaces particle {old}  <-  {new}")
         if it.icon_path:
-            src = IconSource(db.vpk_readers)
-            found = [c for c in candidates_from_inventory_path(it.icon_path) if src._find(c)]
+            icon_src = IconSource(db.vpk_readers)            # never rebind `src`: the report below needs the item block
+            found = [c for c in candidates_from_inventory_path(it.icon_path) if icon_src._find(c)]
             if found:
-                raw = src._find(found[0]).extract_to_bytes(found[0])
-                print(f"  icon: {found[0]} -> {describe_vtex_c(raw)}")
-                png = src.item_icon(it.icon_path)
+                icon_raw = icon_src._find(found[0]).extract_to_bytes(found[0])
+                print(f"  icon: {found[0]} -> {describe_vtex_c(icon_raw)}")
+                png = icon_src.item_icon(it.icon_path)
                 if png:
                     out = Path.cwd() / f"icon_{it.name}.png"
                     out.write_bytes(png)

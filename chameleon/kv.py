@@ -76,8 +76,10 @@ class KeyValueParser:
                 current_key = None
             else:
                 token = self._read_token()
-                if not token:
+                if token is None:          # end of file
                     break
+                # NOTE: an EMPTY quoted value ('""') is legal Valve KeyValues and must not stop the
+                # parse - dota_english.txt is full of them. Only a real end-of-file does.
                 if current_key is None:
                     current_key = token
                 else:
@@ -104,9 +106,10 @@ class KeyValueParser:
             else:
                 break
 
-    def _read_token(self) -> str:
+    def _read_token(self) -> Optional[str]:
+        """Quoted or bare token. Returns "" for a legal empty quoted value, None only at the end of the file."""
         if self.pos >= self.len:
-            return ""
+            return None
         t = self.text
         if t[self.pos] == '"':
             self.pos += 1
@@ -124,7 +127,7 @@ class KeyValueParser:
         start = self.pos
         while self.pos < self.len and t[self.pos] not in ' \t\r\n{}"':
             self.pos += 1
-        return t[start:self.pos]
+        return t[start:self.pos] if start < self.pos else None
 
 
 class KeyValueWriter:

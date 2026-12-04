@@ -2,7 +2,7 @@
 import re
 from typing import Tuple, Dict, List, Optional
 
-from .vtex import decode_vtex_c
+from .vtex import decode_vtex_c, png_has_yellow_cast
 
 _STRIP_PREFIXES = ("s2r://", "panorama://", "file://")
 
@@ -24,18 +24,42 @@ def _clean(path: str) -> str:
     return p
 
 
+def _name_variants(base: str) -> List[str]:
+    """The spellings of an icon's path that are worth a try (d2mm's picture_at): the path as the
+    table names it, without a trailing digit (Valve renamed pictures and left the table pointing
+    at the old spelling), and under the item folder's own name (a folder that holds one picture
+    named after itself)."""
+    out = [base]
+    if base[-1].isdigit():
+        out.append(base[:-1])
+    dir_, _, _stem = base.rpartition("/")
+    if dir_:
+        folder = dir_.rsplit("/", 1)[-1]
+        if folder:
+            out.append(f"{dir_}/{folder}")
+    return list(dict.fromkeys(out))
+
+
 def candidates_from_inventory_path(icon_path: str) -> List[str]:
     """
     items_game's `image_inventory` is "econ/items/ursa/x/x" - NO extension. In the VPK the file is
     panorama/images/econ/items/ursa/x/x_png.vtex_c  (this is the lookup the old code never tried).
+    A name ending in a digit is also tried without it, and the folder's own name too (d2mm's
+    picture_at). Newer icons live under econ/items_v2/ with the same spelling, so every variant
+    is tried there as well - only after the folders the table itself names.
     """
     base = _clean(icon_path)
     if not base:
         return []
-    out = []
-    for suffix in ("_png", "_jpg", ""):
-        out.append(f"panorama/images/{base}{suffix}.vtex_c")
-    return out
+    out: List[str] = []
+    for b in _name_variants(base):
+        for suffix in ("_png", "_jpg", ""):
+            out.append(f"panorama/images/{b}{suffix}.vtex_c")
+    if base.startswith("econ/items/"):
+        for b in _name_variants("econ/items_v2/" + base[len("econ/items/"):]):
+            for suffix in ("_png", ""):
+                out.append(f"panorama/images/{b}{suffix}.vtex_c")
+    return list(dict.fromkeys(out))
 
 
 def hero_candidates(short_name: str) -> List[str]:
@@ -43,6 +67,16 @@ def hero_candidates(short_name: str) -> List[str]:
     return [f"panorama/images/heroes/{sn}_png.vtex_c", f"panorama/images/heroes/npc_dota_hero_{sn}_png.vtex_c",
             f"panorama/images/heroes/selection/npc_dota_hero_{sn}_png.vtex_c", f"panorama/images/heroes/icons/{sn}_png.vtex_c",
             f"panorama/images/heroes/crops/{sn}_png.vtex_c"]
+
+
+def looks_like_stub(png: Optional[bytes]) -> bool:
+    """A picture that is no picture: empty, a few bytes, or a tiny image (a 1x1 placeholder, a 16x16 fallback)."""
+    if not png or len(png) < 120:
+        return True
+    if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) >= 24:
+        w, h = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        return w < 24 or h < 24
+    return False
 
 
 def choose_icon_path(raw: dict, mode: str, fallback: str = "") -> str:
@@ -80,6 +114,7 @@ class IconSource:
         """folder -> [(file stem without _png/_jpg, full path)] for every picture in the game files."""
         if self._by_basename is None:
             idx: Dict[str, List[Tuple[str, str]]] = {}
+            stems: Dict[str, List[str]] = {}
             for r in self.readers:
                 for p in r.files:
                     if p.startswith("panorama/images/") and p.endswith(".vtex_c"):
@@ -88,8 +123,35 @@ class IconSource:
                             if name.endswith(suf):
                                 name = name[:-len(suf)]
                         idx.setdefault(folder, []).append((name, p))
+                        if folder.startswith("panorama/images/econ/"):
+                            stems.setdefault(name, []).append(p)
             self._by_basename = idx
+            self._by_stem = {k: v[0] for k, v in stems.items() if len(v) == 1}
         return self._by_basename
+
+    def _stem_pick(self, base: str) -> Optional[str]:
+        """Last resort: the file name alone, but only when exactly one picture in all of econ/ has it (never a guess between two)."""
+        self._folder_index()
+        stem = base.rsplit("/", 1)[-1].lower()
+        for suf in ("_png", "_jpg"):
+            if stem.endswith(suf):
+                stem = stem[:-len(suf)]
+        return (getattr(self, "_by_stem", None) or {}).get(stem) if len(stem) >= 12 else None
+
+    def explain(self, icon_path: str) -> dict:
+        """What happens for one item: the paths tried, which of them exist, the one used and whether it decodes (for the icon check)."""
+        base = _clean(icon_path)
+        tried = candidates_from_inventory_path(icon_path)
+        found = [c for c in tried if any(c in r.files for r in self.readers)]
+        out = {"icon_path": base, "tried": tried, "exist": found, "used": "", "how": "", "decodes": False}
+        for how, pick in (("exact", found[0] if found else ""), ("same folder", self._same_folder_pick(base) if base and "/" in base else ""),
+                          ("same file name", self._stem_pick(base) if base else "")):
+            if pick:
+                out["used"], out["how"] = pick, how
+                out["decodes"] = bool(self._decode(pick, False))
+                if out["decodes"]:
+                    break
+        return out
 
     def _same_folder_pick(self, base: str) -> Optional[str]:
         """
@@ -119,6 +181,10 @@ class IconSource:
         if not raw:
             return None
         if raw[:4] == b"\x89PNG":
+            # a plain .png in the VPK is also a hero-picture candidate: a yellow cast must be
+            # rejected here too, or the tinted picture would reach the interface unchanged
+            if reject_yellow and png_has_yellow_cast(raw):
+                return None
             return raw
         return decode_vtex_c(raw, reject_yellow=reject_yellow)
 
@@ -127,11 +193,19 @@ class IconSource:
             png = self._decode(c, reject_yellow)
             if png:
                 return png
-        if folder_base and "/" in folder_base:
-            hit = self._same_folder_pick(folder_base)
-            if hit:
-                return self._decode(hit, reject_yellow)
-        return None
+        folders = [folder_base]
+        if folder_base.startswith("econ/items/"):        # the newer copy of the same folder
+            folders.append("econ/items_v2/" + folder_base[len("econ/items/"):])
+        for base in folders:
+            if base and "/" in base:
+                hit = self._same_folder_pick(base)
+                if hit:
+                    png = self._decode(hit, reject_yellow)
+                    if png:
+                        return png
+        hit = self._stem_pick(folder_base) if folder_base and "/" in folder_base else None
+        png = self._decode(hit, reject_yellow) if hit else None
+        return None if looks_like_stub(png) else png
 
     def item_icon(self, icon_path: str, item_short: str = "", reject_cast: bool = False) -> Optional[bytes]:
         base = _clean(icon_path)

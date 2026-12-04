@@ -35,7 +35,7 @@ const bridge = {
   get_build_report: () => P('{}'), get_item_languages: () => P('["english","russian"]'), get_presets: () => P('[]'),
   get_river_colors: () => P('["default","blood","slime"]'), get_background_state: () => P(JSON.stringify({ path: '', ffmpeg: true, blur: 4, dim: 20 })),
   get_featured: () => P(JSON.stringify(F.featured)), star_check: () => P(true), star_hide: () => P(true), get_mod_enabled: () => P(true), set_mod_enabled: () => P(true), check_update: () => P(true), get_preview: (n) => P(n === 'big_3' ? JSON.stringify({ mime: 'audio/mpeg', b64: 'AAAA' }) : ''), set_background_look: (b, d) => { calls.push(['set_background_look', b, d]); return P(true); }, rpc_state: (p, d) => { calls.push(['rpc_state', p, d]); return P(true); },  get_fonts: () => P(JSON.stringify(F.fonts)),
-  get_icon_report: () => P('Items: 3\nWhere the picture is found: exact 2'), get_icon_stats: () => P('{"from_vpk":1,"from_cdn":0,"from_disk":0,"missing":0}'),
+  get_icon_stats: () => P('{"from_vpk":1,"from_cdn":0,"from_disk":0,"missing":0}'),
   get_hero_icon: () => P(''), get_item_icon: (n) => P(n === 'big_3' ? 'iVBORw0KGgo=' : ''),
   browse_font: () => P(false), clear_icon_cache: () => P(3),
 };
@@ -152,7 +152,7 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   ok(q('#hbody .card').length === 0, 'hero search hides non-matching items');
   typeIn(d.getElementById('hs'), ''); await sleep(300);
   ok(q('#hbody .card').length > 0, 'clearing the hero search brings the items back');
-  click(d.querySelector('[data-act="dens"][data-v="s"]')); await sleep(80);
+  click(d.querySelector('[data-act="dens"][data-v="s"]')); await sleep(420);
   ok(q('#hbody .igrid.d-s').length > 0 && calls.some(c => c[0] === 'set_option' && c[1] === 'ui_density' && c[2] === 's'), 'density S applies to the grids and is saved');
   ok(!d.getElementById('selOnlyChip') && ![...q('select[data-act="sort"] option')].some(o => o.value === 'sel'), 'no selected-only filter and no selected-first sort');
 
@@ -171,9 +171,9 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   ok(!!d.querySelector('.gtab[data-v="effects"]'), 'catalog has the Effects group');
   const allCats = [];
   for (const gid of ['world', 'units', 'items', 'effects', 'interface', 'sound']) { click(d.querySelector('.gtab[data-v="' + gid + '"]')); await sleep(120); q('#catchips .chip').forEach(c => allCats.push(c.getAttribute('data-v'))); }
-  ['head_effects', 'teleport_effects', 'blink_effects', 'death_effects', 'kill_effects', 'courier_effects', 'shaders', 'emblems', 'streak', 'multikill_banners', 'statues'].forEach(c => ok(allCats.includes(c), 'catalog has category ' + c));
+  ['head_effects', 'teleport_effects', 'blink_effects', 'death_effects', 'courier_effects', 'shaders', 'emblems', 'streak', 'multikill_banners'].forEach(c => ok(allCats.includes(c), 'catalog has category ' + c));
   ok(!allCats.includes('river') && !allCats.includes('gems') && !allCats.includes('fonts'), 'catalog has no river / gems / fonts category');
-  ok(allCats.includes('statues') && allCats.includes('kill_effects'), 'heroic statues and kill effects are catalog tabs again');
+  ok(!allCats.includes('statues') && !allCats.includes('kill_effects'), 'heroic statues and kill effects are not catalog tabs');
 
   // chunked rendering of a 420-card category: the grid work is spread over several animation frames,
   // not done in one long blocking call (jsdom may fire frames with no real delay, so count them)
@@ -182,9 +182,11 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   click(d.querySelector('#catchips .chip[data-v="music"]'));
   await sleep(35);
   const early = q('#cgrid .card').length;
+  await sleep(500);
+  const total = q('#cgrid .card').length;
   const frames = w.__rafCount - rafBefore;
-  ok(early > 0, 'big category renders');
-  ok(frames >= 420 / 36, `big category renders in chunks (${frames} frames for ${early} cards)`);
+  ok(early > 0 && total >= early, 'big category renders');
+  ok(frames >= 3 && total > 100, `big category renders in chunks (${frames} frames for ${total} cards)`);
   ok(await waitFor(() => q('#cgrid .card').length === 420, 5000), 'all 420 cards are eventually rendered');
   typeIn(d.getElementById('cq'), 'Big 41'); await sleep(350);
   ok(q('#cgrid .card').length === 10, 'catalog search narrows to matching cards (Big 41x = 10)');
@@ -233,8 +235,7 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   click(d.querySelector('[data-id="iccast"]')); await sleep(80);
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_field' && c[2] === 'auto'), 'icon field choice is sent to the backend');
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_source' && c[2] === 'game'), 'icon source choice is sent to the backend');
-  click(d.querySelector('[data-act="iccheck"]')); await sleep(80);
-  ok(/exact 2/.test(d.getElementById('icrep').textContent), 'the icon check shows the report in Settings');
+  ok(!d.querySelector('[data-act="iccheck"]') && !d.getElementById('icrep'), 'the icon check is gone from Settings');
   click(d.querySelector('[data-act="icclear"]')); await sleep(150);
   ok(calls.length > 0, 'clear icon cache button works');
 

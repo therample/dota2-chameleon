@@ -14,13 +14,15 @@
   --border:#1a1a1a;--border2:#222;--border3:#2c2c2c;--border4:#383838;
   --hover:#181818;--hover2:#1f1f1f;--text:#f5f5f5;--text2:#bbb;--muted:#4a4a4a;--muted2:#6a6a6a;
   --red:#ff4757;--green:#2ed573;--radius:14px;--ease:cubic-bezier(.22,1,.36,1);
-  --r-common:#5a5a5a;--r-uncommon:#7a7a7a;--r-rare:#9a9a9a;--r-mythical:#b8b8b8;--r-legendary:#d4d4d4;--r-immortal:#ececec;--r-arcana:#fff;--r-ancient:#c8c8c8;--r-seasonal:#8a8a8a;
+  --r-common:#b0b0b0;--r-uncommon:#5e98d9;--r-rare:#4b69ff;--r-mythical:#8847ff;--r-legendary:#d32ce6;--r-immortal:#e4ae33;--r-arcana:#ade55c;--r-ancient:#eb4b4b;--r-seasonal:#7fbf7f;
+  /* monochrome rarity (the default): one calm tone, arcana a touch brighter */
+  --r-common-mono:#a7adb5;--r-uncommon-mono:#a7adb5;--r-rare-mono:#a7adb5;--r-mythical-mono:#a7adb5;--r-legendary-mono:#a7adb5;--r-immortal-mono:#a7adb5;--r-arcana-mono:#c3c9d1;--r-ancient-mono:#a7adb5;--r-seasonal-mono:#a7adb5;
 }
 @keyframes fadeIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-@keyframes cardIn{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes cardIn{from{opacity:0;transform:translateY(7px) scale(.988)}to{opacity:1;transform:none}}
 @keyframes slideInR{from{opacity:0;transform:translateX(26px)}to{opacity:1;transform:none}}
 @keyframes slideInL{from{opacity:0;transform:translateX(-26px)}to{opacity:1;transform:none}}
-@keyframes pop{0%{transform:scale(.2)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
+@keyframes pop{0%{transform:scale(.45)}62%{transform:scale(1.07)}100%{transform:scale(1)}}
 @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
 @keyframes ripple{0%{transform:scale(0);opacity:.45}100%{transform:scale(4);opacity:0}}
 @keyframes toastIn{from{opacity:0;transform:translateX(30px)}to{opacity:1;transform:none}}
@@ -37,11 +39,11 @@
 @keyframes letterIn{from{opacity:0;transform:translateY(14px);filter:blur(8px)}to{opacity:1;transform:none;filter:blur(0)}}
 @keyframes glow{0%,100%{filter:drop-shadow(0 0 6px rgba(255,255,255,.25))}50%{filter:drop-shadow(0 0 22px rgba(255,255,255,.7))}}
 @keyframes burst{to{transform:scale(2.6);opacity:0}}
-html,body{background:transparent}
+html,body{background:#070707}
 body{font-family:'Inter','Segoe UI',system-ui,sans-serif;font-size:13px;overflow:hidden;height:100vh;-webkit-font-smoothing:antialiased;color:var(--text)}
 svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 svg.i.sm{width:15px;height:15px}
-.app{width:100%;height:100%;background:var(--bg);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;border:1px solid var(--border3);position:relative;box-shadow:0 20px 60px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.03)}
+.app{width:100%;height:100%;background:linear-gradient(180deg,#090909 0%,var(--bg) 34%,#050505 100%);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;border:1px solid var(--border3);position:relative;box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
 #particles{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
 
 .titlebar{height:46px;background:linear-gradient(180deg,var(--panel2),var(--panel));display:flex;align-items:center;padding:0 14px;gap:10px;flex-shrink:0;z-index:40;border-bottom:1px solid var(--border2);position:relative}
@@ -75,7 +77,7 @@ svg.i.sm{width:15px;height:15px}
   box-shadow:0 2px 8px rgba(0,0,0,.35);
   pointer-events:none;z-index:1;
   transform:translateY(var(--ny,0px)) scaleY(var(--nsy,1)) scaleX(var(--nsx,1));
-  transition:transform var(--ndur,.36s) cubic-bezier(.22,1.15,.36,1),opacity .2s ease;
+  transition:transform var(--ndur,.34s) cubic-bezier(.3,.9,.25,1),opacity .18s ease;
   opacity:0;
 }
 #navPill::before{
@@ -114,10 +116,15 @@ svg.i.sm{width:15px;height:15px}
 .badge{position:absolute;top:2px;right:2px;min-width:17px;height:17px;border-radius:9px;background:#fff;color:#000;font-size:10px;font-weight:800;display:grid;place-items:center;padding:0 4px;animation:pop .35s var(--ease)}
 .main{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;z-index:1}
 .content{flex:1;position:relative;overflow:hidden}
-.page{position:absolute;inset:0;overflow-y:auto;padding:12px 16px;display:none;scroll-behavior:auto}
+.page{position:absolute;inset:0;overflow-y:auto;padding:14px 18px;display:none;scroll-behavior:auto}
 .page.on{display:block;animation:fadeIn .3s var(--ease)}
 .page.fwd.on{animation:slideInR .28s var(--ease)}.page.back.on{animation:slideInL .28s var(--ease)}
-.page::-webkit-scrollbar{width:5px}.page::-webkit-scrollbar-thumb{background:var(--border3);border-radius:3px}
+.page::-webkit-scrollbar{width:8px}
+.page::-webkit-scrollbar-track{background:transparent;border-radius:4px}
+.page::-webkit-scrollbar-thumb{background:var(--border3);border-radius:4px;border:2px solid transparent;background-clip:padding-box}
+.page::-webkit-scrollbar-thumb:hover{background:var(--border4);background-clip:padding-box}
+:focus-visible{outline:2px solid rgba(255,255,255,.55);outline-offset:2px;border-radius:8px}
+.btn:focus-visible,.chip:focus-visible,.seg .s:focus-visible,.gtab:focus-visible,.search:focus-visible{outline:2px solid rgba(255,255,255,.6);outline-offset:2px}
 h1{font-size:17px;font-weight:800;letter-spacing:.2px}
 .sub{color:var(--muted2);font-size:11.5px;margin:3px 0 12px}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -163,7 +170,7 @@ select.sm{padding:6px 10px;font-size:11px}
 .gtab.on{background:#fff;color:#000;border-color:#fff}
 
 .hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:7px}
-.hcard{position:relative;background:var(--panel);border:1px solid var(--border2);border-radius:12px;padding:6px 6px 8px;cursor:pointer;transition:all .25s var(--ease);animation:cardIn .35s var(--ease) both;animation-delay:calc(min(var(--i,0),16) * 18ms);content-visibility:auto;contain-intrinsic-size:88px 84px}
+.hcard{position:relative;background:var(--panel);border:1px solid var(--border2);border-radius:12px;padding:6px 6px 8px;cursor:pointer;transition:all .25s var(--ease);animation:cardIn .3s var(--ease) both;animation-delay:calc(min(var(--i,0),12) * 10ms);content-visibility:auto;contain-intrinsic-size:88px 84px}
 .hcard:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-3px) scale(1.07);box-shadow:0 10px 24px rgba(0,0,0,.5);z-index:4}
 .hcard:active{transform:scale(.97)}
 .hcard .ph{aspect-ratio:16/9;border-radius:8px}
@@ -174,7 +181,7 @@ select.sm{padding:6px 10px;font-size:11px}
 
 .ph{position:relative;background:var(--panel3);overflow:hidden;display:grid;place-items:center}
 .ph .ini{position:absolute;color:var(--muted);font-weight:900;font-size:18px;letter-spacing:1px}
-.ph::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.05),transparent);background-size:200% 100%;animation:shimmer 1.6s linear infinite}
+.ph::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 0%,rgba(255,255,255,.035),transparent 60%);pointer-events:none}
 .ph.loaded::after{display:none}.ph.loaded .ini{display:none}
 .ph img{position:relative;width:100%;height:100%;object-fit:contain;opacity:0;transform:scale(.94);transition:opacity .35s,transform .45s var(--ease)}
 .ph.loaded img{opacity:1;transform:none}
@@ -191,26 +198,26 @@ select.sm{padding:6px 10px;font-size:11px}
 .igrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:8px}
 .igrid.d-s{grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:6px}
 .igrid.d-l{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
-.card{position:relative;background:var(--panel);border:1px solid var(--border2);border-radius:13px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;transition:transform .22s var(--ease),border-color .2s,background .2s,box-shadow .22s;animation:cardIn .36s var(--ease) both;animation-delay:calc(min(var(--i,0),18) * 20ms);content-visibility:auto;contain-intrinsic-size:128px 170px}
+.card{position:relative;background:var(--panel);border:1px solid var(--border2);border-radius:13px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;transition:transform .24s var(--ease),border-color .2s,background .2s,box-shadow .24s;animation:cardIn .32s var(--ease) both;animation-delay:calc(min(var(--i,0),14) * 12ms);content-visibility:auto;contain-intrinsic-size:128px 170px}
 .card.late{animation:none}
-.card:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-4px) scale(1.045);box-shadow:0 14px 30px rgba(0,0,0,.55);z-index:4}
-.card:active{transform:scale(.97)}
+.card:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-3px) scale(1.03);box-shadow:0 12px 26px rgba(0,0,0,.5),0 0 14px -8px var(--rc,var(--r-common));z-index:4}
+.card:active{transform:scale(.975)}
 .card .ph{aspect-ratio:4/3;background:var(--panel2)}
 .card .ph img{padding:6px}
 .card .bar{height:3px;background:var(--rc,var(--r-common));transition:height .2s}
 .card:hover .bar{height:5px}
 .card .info{padding:7px 9px 9px}
-.card .t{font-size:12px;font-weight:700;line-height:1.3;max-height:2.6em;overflow:hidden;color:#fff}
-.card .m{font-size:9.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted2);margin-top:4px}
+.card .t{font-size:12px;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#fff}
+.card .m{font-size:9.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--rc,var(--muted2));margin-top:4px}
 .card .tag{position:absolute;top:7px;left:7px;font-size:9px;font-weight:900;letter-spacing:.6px;padding:2px 7px;border-radius:5px;background:rgba(0,0,0,.7);color:#fff;z-index:2}
 .card .tag.arc{background:#fff;color:#000}
 .card .tick{position:absolute;bottom:6px;right:6px;width:22px;height:22px;border-radius:50%;background:#fff;color:#000;display:grid;place-items:center;transform:scale(0);transition:transform .3s var(--ease);z-index:2}
-.card.sel{border-color:#fff;background:var(--panel3);box-shadow:0 0 0 1px #fff,0 8px 22px rgba(255,255,255,.07)}
+.card.sel{border-color:var(--rc,#fff);background:var(--panel3);box-shadow:0 0 0 1px var(--rc,#fff),0 8px 22px rgba(255,255,255,.07)}
 .card.sel .tick{transform:scale(1)}
 .card.sel .tick path{stroke-dasharray:24;animation:check .4s .1s ease-out both}
 .play{position:absolute;top:6px;right:34px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgba(0,0,0,.6);z-index:3;cursor:pointer;transition:all .2s var(--ease)}
 .play:hover{transform:scale(1.15);background:#fff;color:#000}.play.on{background:#fff;color:#000}
-.gdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle;border:1px solid rgba(255,255,255,.4)}
+.gdot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:middle;border:1px solid rgba(255,255,255,.55);box-shadow:0 0 6px rgba(0,0,0,.6)}
 .star{position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:var(--muted2);background:rgba(0,0,0,.55);z-index:3;cursor:pointer;opacity:0;transition:all .2s var(--ease)}
 .card:hover .star,.star.on{opacity:1}
 .star:hover{color:#fff;transform:scale(1.15)}
@@ -222,13 +229,13 @@ select.sm{padding:6px 10px;font-size:11px}
 .empty{color:var(--muted);padding:40px 0;text-align:center;font-weight:600}
 
 .hero-banner{position:relative;border:1px solid var(--border2);border-radius:16px;padding:22px 24px;margin-bottom:12px;overflow:hidden;background:radial-gradient(120% 140% at 0% 0%,#1d1d1d 0%,#0d0d0d 55%,#080808 100%);animation:fadeIn .5s var(--ease) both}
-.hero-banner::before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.05) 50%,transparent 70%);background-size:200% 100%;animation:drift 7s linear infinite;pointer-events:none}
+.hero-banner::before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.05) 50%,transparent 70%);pointer-events:none}
 .hero-banner::after{content:"";position:absolute;right:-60px;top:-60px;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.07),transparent 70%)}
 .hero-banner h1{font-size:24px;letter-spacing:.4px}
 .hero-banner p{color:var(--text2);margin:6px 0 14px;max-width:540px;font-size:12.5px}
-.hero-banner>.row>svg{animation:floaty 4s ease-in-out infinite}
+.hero-banner>.row>svg{filter:drop-shadow(0 6px 14px rgba(0,0,0,.45))}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
-.fcard{position:relative;border:1px solid var(--border2);border-radius:14px;overflow:hidden;cursor:pointer;background:var(--panel);transition:transform .25s var(--ease),border-color .2s,box-shadow .25s;animation:cardIn .5s var(--ease) both;animation-delay:calc(var(--i,0) * 55ms);will-change:transform}
+.fcard{position:relative;border:1px solid var(--border2);border-radius:14px;overflow:hidden;cursor:pointer;background:var(--panel);transition:transform .25s var(--ease),border-color .2s,box-shadow .25s;animation:cardIn .38s var(--ease) both;animation-delay:calc(min(var(--i,0),12) * 22ms);content-visibility:auto;contain-intrinsic-size:190px 200px}
 .fcard:hover{border-color:var(--border4);box-shadow:0 14px 30px rgba(0,0,0,.55)}
 .fcard .ph{aspect-ratio:16/10;background:radial-gradient(circle at 50% 35%,#1b1b1b,#0c0c0c)}
 .fcard .ph img{padding:10px;transition:opacity .35s,transform .5s var(--ease)}
@@ -238,10 +245,11 @@ select.sm{padding:6px 10px;font-size:11px}
 .fcard .cap{padding:8px 11px 10px;border-top:1px solid var(--border)}
 .fcard .cap b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fcard .cap span{font-size:10px;color:var(--muted2);font-weight:800;letter-spacing:.5px;text-transform:uppercase}
-.fcard .rar{position:absolute;left:8px;top:8px;font-size:9px;font-weight:900;letter-spacing:.6px;padding:2px 7px;border-radius:5px;background:#fff;color:#000;z-index:2}
+.fcard .rar{position:absolute;left:8px;top:8px;font-size:9px;font-weight:900;letter-spacing:.6px;padding:2px 7px;border-radius:5px;background:var(--fr,#fff);color:#000;z-index:2;box-shadow:0 2px 8px rgba(0,0,0,.55)}
 
 .panel{background:var(--panel);border:1px solid var(--border2);border-radius:14px;padding:16px;margin-bottom:12px;animation:fadeIn .35s var(--ease) both}
-.panel h3{font-size:13px;font-weight:800;margin-bottom:10px}
+.panel h3{font-size:12px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--text2);margin-bottom:10px;display:flex;align-items:center;gap:8px}
+.panel h3::before{content:"";width:3px;height:13px;border-radius:2px;background:linear-gradient(180deg,#fff,#666);opacity:.85;flex-shrink:0}
 .two{column-count:2;column-gap:12px}
 .two>.panel{break-inside:avoid;margin-bottom:12px;display:block}
 @media (max-width:1000px){.two{column-count:1}}
@@ -261,8 +269,9 @@ select.sm{padding:6px 10px;font-size:11px}
 .sel-row .v{font-weight:700;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rm{width:24px;height:24px;border:1px solid var(--border4);border-radius:50%;background:transparent;color:#fff;cursor:pointer;display:grid;place-items:center;transition:all .2s}
 .rm:hover{background:var(--red);border-color:var(--red);color:#000;transform:rotate(90deg)}
-.rep{font-size:11px;border:1px solid var(--border2);border-radius:10px;padding:8px 12px;margin-bottom:6px;background:var(--bg2)}
+.rep{font-size:11px;border:1px solid var(--border2);border-radius:10px;padding:8px 12px;margin-bottom:6px;background:var(--bg2);line-height:1.55}
 .rep b{color:#fff}.rep .bad{color:var(--red)}.rep .mut{color:var(--muted2)}.rep .nt{color:var(--text2)}
+.rep:has(.bad){border-color:rgba(255,71,87,.35);background:rgba(255,71,87,.05)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:12px}
 .tile{position:relative;display:flex;align-items:center;gap:10px;padding:11px 13px;border:1px solid var(--border2);border-radius:12px;background:var(--panel);cursor:pointer;font-weight:800;font-size:12px;transition:all .22s var(--ease);overflow:hidden}
 .tile:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-2px)}
@@ -287,6 +296,36 @@ select.sm{padding:6px 10px;font-size:11px}
 #applyBtn.has .pc{display:grid;animation:pop .3s var(--ease)}
 
 /* ---- apply progress card ---- */
+
+/* ===== цветовой пикер призматик-гемов ===== */
+#cpick{position:absolute;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.66);opacity:0;visibility:hidden;transition:opacity .26s var(--ease),visibility 0s linear .26s}
+#cpick.on{opacity:1;visibility:visible;transition:opacity .26s var(--ease)}
+.cpk{width:min(430px,94%);background:linear-gradient(180deg,#1c1c1c,#101010);border:1px solid var(--border4);border-radius:20px;padding:18px 20px 16px;box-shadow:0 30px 80px rgba(0,0,0,.85);transform:translateY(16px) scale(.96);opacity:0;transition:transform .3s var(--ease),opacity .3s var(--ease)}
+#cpick.on .cpk{transform:none;opacity:1}
+.cpk h2{font-size:15px;display:flex;align-items:center;gap:9px;margin-bottom:13px}
+.cpk h2 .sw{width:22px;height:22px;border-radius:7px;border:1px solid rgba(255,255,255,.35);box-shadow:0 0 12px -2px currentColor}
+.cpk .sv{position:relative;width:100%;height:190px;border-radius:12px;cursor:crosshair;background:linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,hsl(var(--ch,0) 100% 50%));background-size:100% 100%;touch-action:none}
+.cpk .sv .knob{position:absolute;width:17px;height:17px;border-radius:50%;border:2.5px solid #fff;box-shadow:0 0 0 1.5px rgba(0,0,0,.55),0 2px 7px rgba(0,0,0,.6);transform:translate(-50%,-50%);pointer-events:none}
+.cpk .hue{position:relative;height:15px;border-radius:9px;margin:13px 0 4px;cursor:pointer;touch-action:none;background:linear-gradient(to right,red,#ff0,#0f0,#0ff,#00f,#f0f,red)}
+.cpk .hue .knob{position:absolute;top:50%;width:11px;height:24px;border-radius:6px;border:2.5px solid #fff;box-shadow:0 0 0 1.5px rgba(0,0,0,.55);transform:translate(-50%,-50%);pointer-events:none}
+.cpk .prow{display:flex;gap:7px;flex-wrap:wrap;margin:11px 0 3px;justify-content:center}
+.cpk .pal{width:23px;height:23px;border-radius:8px;cursor:pointer;border:1px solid rgba(255,255,255,.22);transition:transform .18s var(--ease),box-shadow .18s var(--ease)}
+.cpk .pal:hover{transform:scale(1.18);box-shadow:0 0 0 2px rgba(255,255,255,.25)}
+.cpk .inrow{display:flex;gap:8px;margin-top:12px;align-items:center}
+.cpk input.hex{flex:1;background:var(--bg2);border:1px solid var(--border3);border-radius:10px;color:#fff;padding:8px 12px;font:inherit;font-size:12.5px;font-weight:700;letter-spacing:.5px;-webkit-user-select:text;user-select:text}
+.cpk input.hex:focus{outline:none;border-color:var(--border4)}
+.cpk .eyed{width:37px;height:37px;border-radius:10px;background:var(--panel3);border:1px solid var(--border3);display:grid;place-items:center;color:#fff;cursor:pointer;transition:all .2s var(--ease)}
+.cpk .eyed:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-1px)}
+.ccard{position:relative;background:var(--panel);border:1px solid var(--border2);border-radius:13px;padding:12px 14px;display:flex;align-items:center;gap:13px;cursor:pointer;transition:transform .22s var(--ease),border-color .2s,background .2s,box-shadow .22s;animation:cardIn .36s var(--ease) both}
+.ccard:hover{background:var(--hover);border-color:var(--border4);transform:translateY(-2px)}
+.ccard:active{transform:scale(.985)}
+.ccard .big{width:46px;height:46px;border-radius:13px;flex-shrink:0;border:1px solid rgba(255,255,255,.35);box-shadow:0 4px 14px rgba(0,0,0,.5),inset 0 0 0 100px currentColor}
+.ccard .tt{font-size:13px;font-weight:800}
+.ccard .ss{font-size:10.5px;color:var(--muted2);margin-top:2px}
+.ccard.sel{border-color:#fff;box-shadow:0 0 0 1px #fff,0 8px 22px rgba(255,255,255,.08)}
+.ccard .tick{position:absolute;top:9px;right:9px;width:20px;height:20px;border-radius:50%;background:#fff;color:#000;display:grid;place-items:center;transform:scale(0);transition:transform .3s var(--ease)}
+.ccard.sel .tick{transform:scale(1)}
+
 #pov{position:absolute;left:50%;bottom:74px;transform:translate(-50%,24px);width:min(600px,94%);background:linear-gradient(180deg,#1c1c1c,#111);border:1px solid var(--border4);border-radius:18px;padding:16px 18px;z-index:95;box-shadow:0 26px 70px rgba(0,0,0,.8);opacity:0;pointer-events:none;transition:opacity .35s,transform .4s var(--ease);display:flex;gap:16px;align-items:center}
 #pov.on{opacity:1;transform:translate(-50%,0)}
 #pov.err{animation:shake .4s}
@@ -302,7 +341,8 @@ select.sm{padding:6px 10px;font-size:11px}
 #pov .dd{font-size:11.5px;color:var(--text2);margin:3px 0 9px;min-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #pov .bar3{height:7px;background:var(--border2);border-radius:5px;overflow:hidden}
 #pov .bar3 i{display:block;height:100%;width:0;border-radius:5px;background:linear-gradient(90deg,#777,#fff);transition:width .45s var(--ease);position:relative}
-#pov .bar3 i::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.75),transparent);background-size:60% 100%;background-repeat:no-repeat;animation:sweep 1.2s linear infinite}
+#pov .bar3 i::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.75),transparent);background-size:60% 100%;background-repeat:no-repeat}
+#pov.on .bar3 i::after{animation:sweep 1.2s linear infinite}
 #pov.done .bar3 i::after{display:none}
 #pov .tl{display:flex;margin-top:11px}
 #pov .st{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;position:relative;font-size:9px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
@@ -346,7 +386,7 @@ select.sm{padding:6px 10px;font-size:11px}
 @keyframes logoGlow{0%,100%{filter:drop-shadow(0 0 3px rgba(255,255,255,.25))}50%{filter:drop-shadow(0 0 11px rgba(255,255,255,.85))}}
 @keyframes wiggle{0%,100%{transform:rotate(0) scale(1)}25%{transform:rotate(-9deg) scale(1.12)}75%{transform:rotate(9deg) scale(1.12)}}
 .tlogo path,.logo svg path{stroke-dasharray:70;stroke-dashoffset:70;animation:draw 1.2s cubic-bezier(.65,0,.35,1) .25s forwards}
-.tlogo,.logo svg{animation:logoGlow 3.4s ease-in-out 1.6s infinite}
+.tlogo,.logo svg{animation:none}
 .logo:hover svg,.tlogo:hover{animation:wiggle .6s ease}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-delay:0ms!important;transition-duration:.01ms!important}}
 
@@ -378,6 +418,7 @@ body{font-family:'Manrope','Segoe UI',system-ui,sans-serif}
 .nav .tip::before{left:-5px;width:8px;height:8px;background:#171717;border-left:1px solid #353535;border-bottom:1px solid #353535;border-radius:1px}
 .nav .tip::after{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:linear-gradient(180deg,#fff,#777)}
 .nav:hover .tip{opacity:1;visibility:visible;transform:translate(0,-50%) scale(1);transition:opacity .18s ease,transform .26s cubic-bezier(.22,1,.36,1),visibility 0s}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 @media (max-width:720px){.page{padding:12px}.hero-banner{padding:16px}.hero-banner h1{font-size:19px}.stats{gap:7px}.stat{padding:9px;gap:8px}.stat .n{font-size:17px}}
 
 /* ===== controls: animated segmented choice, sliders, stable card actions, tab transitions, star bar ===== */
@@ -401,7 +442,7 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 @keyframes pageIn{
   0%{
     opacity:0;
-    transform:translate3d(0,var(--dy,28px),0) scale(.972);
+    transform:translate3d(0,var(--dy,28px),0) scale(.982);
   }
   100%{
     opacity:1;
@@ -415,7 +456,7 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
   }
   100%{
     opacity:0;
-    transform:translate3d(0,calc(var(--dy,28px) * -0.35),0) scale(.945);
+    transform:translate3d(0,calc(var(--dy,28px) * -0.55),0) scale(.982);
   }
 }
 @keyframes headFloat{
@@ -430,15 +471,16 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 .page.slide.on .hero-banner{
   animation:headFloat calc(var(--dur,.44s) * 1.1) cubic-bezier(.16,1,.3,1) both;
 }
-.page.leaving{display:block;pointer-events:none;z-index:1;animation:pageOut calc(var(--dur,.44s) * .85) cubic-bezier(.22,1,.36,1) forwards}
+.page.leaving{display:block;pointer-events:none;z-index:1;animation:pageOut var(--dur,.44s) cubic-bezier(.45,0,.55,1) forwards}
 
-.sgm .thumb{transition:transform .38s cubic-bezier(.2,1.15,.35,1),width .38s cubic-bezier(.2,1.15,.35,1)}
+.sgm .thumb{transition:transform .34s cubic-bezier(.3,.9,.25,1),width .34s cubic-bezier(.3,.9,.25,1)}
 
 .sel-row.off{opacity:.5}.sel-row.off .v{text-decoration:line-through}
-#starbar{position:absolute;left:50%;bottom:74px;transform:translate(-50%,18px);display:flex;align-items:center;gap:8px;background:linear-gradient(180deg,#1c1c1c,#111);border:1px solid var(--border4);border-radius:14px;padding:10px 12px;z-index:96;box-shadow:0 18px 50px rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .35s,transform .4s var(--ease)}
-#starbar.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
-#starbar .stx{font-weight:700;font-size:12px;margin-right:6px}
-#starbar .btn{padding:6px 11px;font-size:11px}
+#starbar{position:absolute;left:50%;bottom:84px;transform:translate(-50%,14px) scale(.97);width:360px;background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--border4);border-radius:16px;padding:18px 18px 16px;z-index:96;box-shadow:0 22px 60px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.04);opacity:0;pointer-events:none;transition:opacity .3s var(--ease),transform .34s var(--ease)}
+#starbar.on{opacity:1;transform:translate(-50%,0) scale(1);pointer-events:auto}
+#starbar .stt{text-align:center;font-size:12.5px;font-weight:600;color:var(--text2);line-height:1.55;margin-bottom:14px}
+#starbar .strow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+#starbar .strow .btn{width:100%;min-height:34px;padding:7px 5px;font-size:11px;justify-content:center;text-align:center;white-space:normal;overflow:hidden;line-height:1.25}
 /* Улучшенная сетка настроек и плавность */
 .frow{padding:11px 0;gap:18px}
 .frow .d{line-height:1.45;max-width:380px}
@@ -447,6 +489,100 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 .panel{background:linear-gradient(180deg,#101010,#0c0c0c);border-color:#202020;box-shadow:0 8px 24px rgba(0,0,0,.25);transition:border-color .25s ease}
 .panel:hover{border-color:#2e2e2e}
 .panel h3{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:#888;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #191919}
+
+/* ===== breathing pass: a touch more room where it was tight, small depth details =====
+   (one place, small steps - the look stays the same, just less cramped) */
+.page{padding:16px 22px}
+.sub{margin:4px 0 14px}
+.phead{margin-bottom:14px}
+.stats{gap:12px}
+.stat{padding:12px 16px;box-shadow:0 8px 24px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.025)}
+.tbar{gap:10px;margin:12px 0 10px}
+.gtabs{gap:8px;margin-bottom:12px}
+.gtab{padding:9px 15px}
+.chips{gap:7px}
+.chip{padding:6px 12px}
+.hgrid{gap:8px}
+.igrid{gap:10px}
+.igrid.d-s{gap:7px}
+.igrid.d-l{gap:12px}
+.card .info{padding:8px 10px 10px}
+.card .m{margin-top:5px}
+.slothead{margin:18px 0 10px}
+.tile{box-shadow:inset 0 1px 0 rgba(255,255,255,.02)}
+.tiles{gap:10px}
+.panel{padding:17px 18px}
+.frow{padding:12px 0}
+.sel-row{padding:9px 13px;margin-bottom:8px}
+.rep{padding:9px 13px;margin-bottom:8px}
+.bar2{padding:10px 18px}
+.empty{padding:46px 0;letter-spacing:.3px}
+.hero-banner{padding:24px 26px}
+.hero-banner p{margin:7px 0 16px}
+.fgrid{gap:12px}
+.fcard .cap{padding:9px 12px 11px}
+.ccard{padding:13px 15px}
+.cpk{padding:20px 22px 18px}
+.cpk .prow{margin:13px 0 5px}
+.cpk .pal{width:24px;height:24px}
+.cpk .pal.on{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #fff;transform:scale(1.1)}
+.toast{padding:10px 15px}
+.search,select{padding-top:9px;padding-bottom:9px}
+@media (max-width:720px){.page{padding:13px 14px}}
+
+/* ===== 16.0: calm repaint, depth, blur on overlays, even spacing ===== */
+/* the base rules above are already calm (no endless motion); grids settle after their first paint */
+.igrid.settled .card,.hgrid.settled .hcard,.fgrid.settled .fcard{animation:none}
+/* depth */
+.panel{background:linear-gradient(180deg,var(--panel2),var(--panel));box-shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.28)}
+.card{box-shadow:0 1px 0 rgba(255,255,255,.025) inset}
+.btn{box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+.btn.pri{box-shadow:0 6px 18px rgba(255,255,255,.08)}
+/* blur only where something floats over the content (small areas: cheap) */
+#pov{background:linear-gradient(180deg,rgba(28,28,28,.88),rgba(17,17,17,.9))}
+.toast{background:rgba(26,26,26,.86)}
+#starbar{background:linear-gradient(180deg,rgba(28,28,28,.9),rgba(17,17,17,.92))}
+/* spacing on one scale: 4 / 8 / 12 / 16 / 20 */
+.page{padding:16px 20px 20px}
+.phead{margin-bottom:14px;gap:14px}
+.sub{line-height:1.5;margin:4px 0 14px}
+.panel{padding:18px;margin-bottom:14px;border-radius:15px}
+.panel h3{margin-bottom:12px;letter-spacing:.2px}
+.frow{padding:12px 0;gap:18px}
+.frow .d{line-height:1.45;margin-top:3px}
+.tbar{gap:10px;margin:12px 0 10px}
+.slothead{margin:22px 0 10px}
+.igrid{gap:10px}.igrid.d-s{gap:8px}.igrid.d-l{gap:12px}
+.hgrid{gap:9px}
+.two{column-gap:14px}
+.sel-row{padding:9px 14px;margin-bottom:8px}
+.gtabs{gap:8px;margin-bottom:12px}
+.chips{gap:7px}
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--border3);border-radius:6px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--border4);background-clip:content-box}
+
+/* ===== GitHub star card ===== */
+#starbar{width:380px;padding:20px 20px 16px;border-radius:18px;text-align:center;bottom:84px}
+#starbar .stbadge{width:46px;height:46px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;color:#fff;background:radial-gradient(circle at 50% 35%,#2a2a2a,#121212);border:1px solid var(--border4);box-shadow:0 0 0 6px rgba(255,255,255,.04),0 8px 22px rgba(0,0,0,.5)}
+#starbar .stbadge svg{width:22px;height:22px;fill:#fff;stroke:#fff}
+#starbar.on .stbadge{animation:badgePop .6s var(--ease) both}
+#starbar.on .stbadge svg{animation:starTwinkle 1.4s ease-in-out .5s 2}
+@keyframes badgePop{0%{transform:scale(.4);opacity:0}60%{transform:scale(1.12);opacity:1}100%{transform:scale(1)}}
+@keyframes starTwinkle{0%,100%{transform:rotate(0) scale(1)}35%{transform:rotate(-14deg) scale(1.2)}70%{transform:rotate(10deg) scale(1.1)}}
+#starbar .sttitle{font-size:14px;font-weight:800;letter-spacing:.2px;margin-bottom:6px}
+#starbar .stt{font-size:12px;font-weight:500;color:var(--text2);line-height:1.55;margin:0 auto 16px;max-width:300px}
+#starbar .strow{grid-template-columns:1fr 1fr;gap:8px}
+#starbar .strow .btn.pri{grid-column:1/-1;min-height:38px;font-size:12px;gap:8px}
+#starbar .strow .btn{font-size:11px}
+.hero-banner .news{display:flex;align-items:center;gap:7px;margin-top:-4px;margin-bottom:14px;font-size:11.5px;color:var(--muted2)}
+.hero-banner .news svg{width:13px;height:13px;color:var(--muted2)}
+
+/* ===== 16.0 stable: no endless motion, no layer per tile ===== */
+.fcard{will-change:auto}
+.card:nth-child(n+25),.hcard:nth-child(n+31){animation:none}
+/* the style buttons of a card never leave the card */
+.card .info{min-width:0;overflow:hidden}
+.card .styles{max-width:100%}
+.card .styles .chip{max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -505,8 +641,28 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
     <div class="rt"><div class="tt"><span id="povt"></span><span class="tm" id="povtm"></span></div><div class="dd" id="povd"></div><div class="bar3"><i id="povb"></i></div><div class="tl" id="povs"></div></div>
   </div>
   <div id="upd" data-act="apply"></div>
-  <div id="starbar"><span class="stx"></span><button class="btn pri" data-act="staropen"></button><button class="btn" data-act="starlater"></button><button class="btn" data-act="starnever"></button></div>
+  <div id="starbar" role="dialog" aria-live="polite">
+    <div class="stbadge"><svg class="i"><use href="#i-star"/></svg></div>
+    <div class="sttitle" data-t="starTitle"></div>
+    <div class="stt" data-t="starText"></div>
+    <div class="strow">
+      <button class="btn pri" data-act="staropen"><svg class="i sm"><use href="#i-star"/></svg><span data-t="starOpen"></span></button>
+      <button class="btn" data-act="starlater"><span data-t="starLater"></span></button>
+      <button class="btn" data-act="starnever"><span data-t="starNever"></span></button>
+    </div>
+  </div>
   <div id="newv" data-act="newv" style="position:absolute;left:50%;top:92px;transform:translate(-50%,-16px);z-index:85;background:#fff;color:#000;border-radius:999px;padding:7px 16px;font-size:11.5px;font-weight:800;box-shadow:0 10px 30px rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:all .4s var(--ease);cursor:pointer"></div>
+  <div id="cpick"><div class="cpk">
+    <h2><span class="sw" id="cpSw"></span><span id="cpTitle"></span></h2>
+    <div class="sv" id="cpSv"><div class="knob" id="cpKnob"></div></div>
+    <div class="hue" id="cpHue"><div class="knob" id="cpHKnob"></div></div>
+    <div class="prow" id="cpPal"></div>
+    <div class="inrow">
+      <input class="hex" id="cpHex" maxlength="7" spellcheck="false">
+      <div class="eyed" id="cpEye" title="Pipette"><svg class="i" viewBox="0 0 24 24"><path d="M18 3.5a2.4 2.4 0 0 1 3.4 3.4l-1.6 1.6 1.1 1.1-1.7 1.7-1.1-1.1L12 17.3l-2.1.7-2.5 2.5-1.4-1.4 2.5-2.5.7-2.1 6.1-6.1-1.1-1.1L15.9 4l1.1 1.1z"/></svg></div>
+      <button class="btn pri" id="cpOk"></button>
+    </div>
+  </div></div>
   <div id="toasts"></div>
   <div id="loading">
     <div class="lshield"><svg viewBox="0 0 24 24"><path d="M12 2.5l8 3.2v5.6c0 5-3.4 8.6-8 10.2-4.6-1.6-8-5.2-8-10.2V5.7z"/><path d="M8.6 12l2.4 2.4 4.4-4.8"/></svg></div>
@@ -520,42 +676,44 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 "use strict";
 /* ================= translations ================= */
 const TR={
- en:{starNever:'Don\'t ask again',starLater:'Later',starOpen:'Star on GitHub',starText:'Enjoying Chameleon? A star on GitHub helps a lot.',itemOnOff:'Switch this item on / off',removeFromGame:'Remove the mod from the game',icBoth:'Game + web',icWeb:'Web',icGame:'Game',icItemSrcD:'The game files, Steam\'s web servers (looked up by the item\'s name), or the game first and the web as a backup.',icItemSrc:'Item pictures from',bgDim:'Darkening',bgBlur:'Blur',webIconsD:'If an item has no picture in the game files, try to load it from Steam\'s web servers.',webIcons:'Item pictures from the web too',updD:'Looks for a newer Chameleon on GitHub when it starts and offers to download it.',updTitle:'Check for updates',newVersion:'New version {v} is available - click to download',modPaused:'mod paused',noPreview:'No sound found for this one in the game files',preview:'Listen',item_effects:'Item ability effects',multikill_banners:'Multikill banners',rpcD:'Shows what you are doing in Chameleon in your Discord profile (needs Discord running).',rpcTitle:'Discord status',filesOnlyD:'Builds the mod from file swaps only (no item data), like many other tools. Picks that need item data are skipped.',filesOnly:'Experimental: files only',stockModelsD:'Writes chosen models under the game\'s own file names, so they still show after you rejoin a match. Also keeps the mod small.',stockModels:'Keep models after reconnect',langFolderD:'Which Dota language folder to use. Launch adds the matching -language option; if you start Dota yourself add it in Steam launch options.',langFolder:'Language folder',instCustom:'Custom folder (old way)',instLang:'Language folder',instMethodD:'',instMethod:'Where the mod is installed',bgMenu:'Native menu (recommended)',streak:'Kill streak effects',fxSlot:'Slot',fxHint:'Put a ready-made effect from the game (Frostbloom, glows, smoke, lava, sands …) on any slot of this hero. Choose the slot first, then the effect.',fxTab:'Item effects',effBoth:'Both',effHero:'On hero items',effSlot:'In the equipped slot',effModeD:'In the equipped slot: shows in the Dota loadout (recommended). On hero items: also works for matches with other players but may look attached to the item. Both does both.',effMode:'Emblems and effects on heroes',cclear:'Clear cache',stepOf:'Step {n} of {m}',restore:'Restore',launch:'Launch',apply:'Apply',ready:'Ready',modOn:'mod active',modOff:'mod not applied',
+ en:{starTitle:'Enjoying Chameleon?',homeNews:'News and updates: Telegram @chameleontool',starNever:'Don\'t ask again',starLater:'Later',starOpen:'Star on GitHub',starText:'A star on GitHub is the easiest way to support the project, and it helps other players find it.',itemOnOff:'Switch this item on / off',removeFromGame:'Remove the mod from the game',icBoth:'Game + web',icWeb:'Web',icGame:'Game',icItemSrcD:'Where item pictures come from: the game files, the Steam Market (found by item name), or the game first and the web as a backup.',icItemSrc:'Item pictures from',bgDim:'Darkening',bgBlur:'Blur',webIconsD:'If the game files have no picture for an item, get one from the Steam Market.',webIcons:'Item pictures from the web too',updD:'Looks for a newer Chameleon on GitHub when it starts and offers to download it.',updTitle:'Check for updates',newVersion:'New version {v} is available - click to download',modPaused:'mod paused',noPreview:'No sound found for this one in the game files',preview:'Listen',item_effects:'Item ability effects',multikill_banners:'Multikill banners',rpcD:'Shows friends on Discord what you are doing in Chameleon. Discord has to be running.',rpcTitle:'Discord status',stockModelsD:'Writes models under the game\'s own file names, so they stay after you rejoin a match. The mod is also smaller.',stockModels:'Keep models after reconnect',streak:'Kill streak effects',effBoth:'Both',effHero:'On hero items',effSlot:'In the equipped slot',effModeD:'In the slot: the effect shows in Dota\'s loadout (recommended). On hero items: also works in normal matches. Both: does both.',effMode:'Emblems and effects on heroes',cclear:'Clear cache',stepOf:'Step {n} of {m}',restore:'Restore',launch:'Launch',apply:'Apply',ready:'Ready',modOn:'mod active',modOff:'mod not applied',
   home:'Home',heroes:'Heroes',extras:'Catalog',favs:'Favorites',launchp:'Launch',world:'World',selected:'Selected',presets:'Presets',settings:'Settings',
   loading:'Loading…',working:'Working…',search:'Search…',heroSearch:'Search this hero…',searchHeroes:'Search heroes…  ( / )',
-  homeTitle:'Your Dota 2 wardrobe',homeSub:'Latest news on Telegram: @chameleontool.\nNot working: cursors, main menu backgrounds, sound previews, announcers, and mega-kills.\nCatalog bugs may occur: taunts, non-existent skins, and other items may appear.',
+  homeTitle:'Your Dota 2 wardrobe',homeSub:'Pick skins for heroes, towers, couriers, the weather and more. Everything goes into one small file and can be removed at any time.',
   browseHeroes:'Browse heroes',openCatalog:'Open catalog',featured:'Featured skins',shuffle:'Shuffle',
   statHeroes:'Heroes',statItems:'Items',statSelected:'Selected',
   cosmetics:'Cosmetics',arcana:'Arcana',persona:'Persona',taunts:'Taunts',gems:'Gems',allSlots:'All slots',nothingHero:'Nothing available for this hero.',
-  modsApplied:'{n} mod(s) applied',appliedSlot:'{n} applied',gemHint:'Pick the gem for this hero\'s arcana (for example Prismatic). One gem per hero.',
+  kineticTag:'KINETIC',kinetic:'kinetic',kinAll:'all animations',kinHeader:'Kinetic gems',gemColorsHead:'Colour gems',kineticHint:'Change the hero\'s animations: stance, attacks, run. They are built into the model, no gem needed in game.',
+  modsApplied:'{n} mod(s) applied',appliedSlot:'{n} applied',gemHint:'A coloured gem recolours the hero\'s arcana and everything that follows the gem. One gem per hero; your own colour below wins.',gemSetsNote:'Also recolours: {list}.',cursorRepTitle:'Cursor pack',cursorRepLive:'Dota 2 keeps the equipped pack "{p}" on top of the stock files and restores it on every start. Unequip it in Dota (the cursor slot of the loadout) so the one you picked here shows.',cursorRepInstalled:'{n} stock file(s) written over',cursorRepRestored:'stock cursors restored ({n} file(s))',cursorRepSame:'already in place - nothing to change',
+  customColor:'Your own colour',customColorSub:'Any shade, baked over the same files a gem would tint',appearance:'Appearance',rarColors:'Rarity colours',rarColorsD:'Monochrome: one calm tone. Colours: the real Dota 2 rarity colours.',rarMono:'Monochrome',rarColorsOn:'Colours',pickColor:'Gem colour',pipette:'Pipette',hex:'Hex',applyColor:'Set colour',colorSet:'Colour set',colorOff:'Colour removed',pipetteNA:'No pipette here - type a hex code instead',noArcanaColor:'Nothing of this hero takes a colour yet',
   sortAz:'A–Z',sortRarity:'Rarity',sortSel:'Selected first',selOnly:'Selected only',noItems:'Nothing matches.',
-  extrasSub:'Everything found in your game, sorted by type. Click a card to choose it, click again to take it off.',
+  extrasSub:'Everything found in your game, by type. Click to pick, click again to remove.',
   catEmpty:'Nothing was found for this in your game files.',catEmptyD:'This can happen after a big Dota update. Try "Rebuild list" in Settings.',
   grp_world:'World',grp_units:'Units & buildings',grp_items:'Items',grp_effects:'Effects',grp_interface:'Interface',grp_kills:'Kill effects',grp_sound:'Sound',
   weather:'Weather',terrain:'Terrain',shaders:'Map shaders',towers:'Towers',creeps:'Creeps',ancients:'Ancients',roshan:'Roshan',tormentor:'Tormentors',statues:'Heroic statues',
   wards:'Wards',couriers:'Couriers',courier_effects:'Courier effects',emblems:'Emblems & effigies',
-  head_effects:'Head effects',teleport_effects:'Teleport effects',blink_effects:'Blink effects',death_effects:'Death effects',kill_effects:'Kill effects',
+  head_effects:'Head effects',teleport_effects:'Teleport effects',blink_effects:'Blink effects',death_effects:'Death effects',kill_effects:'Kill effects',statues:'Heroic statues',
   hud:'HUD skins',cursors:'Cursors',loadings:'Loading screens',versus:'Versus screens',music:'Music',mega_kills:'Mega-kills',announcers:'Announcers',
   favSub:'Items you starred. Click a card to select it.',favNone:'No favorites yet - hover a card and press the star.',addFav:'Favorite',
-  worldSub:'River colour and your own picture or video for the main menu.',river:'River',riverSub:'Uses the river looks that already exist in the game. Pick one, then press Apply.',def:'Default',
-  bg:'Main menu background (Doesnt work)',bgHint:'Choose a video (.mp4 .webm .gif) or a picture. It plays behind the main menu (not in the hero view). Blur and darkening make the buttons easier to read. Chameleon cuts it to 30 seconds and about 12 MB - bigger files give a black menu.',
+  worldSub:'River colour and your own picture or video for the main menu.',river:'River',riverSub:'These are the river looks that already exist in the game. Pick one and press Apply.',def:'Default',
+  bg:'Main menu background',bgHint:'A video (.mp4 .webm .gif) or a picture behind the main menu. Blur and darkening make the buttons easier to read. Chameleon trims it to 30 seconds and about 12 MB; bigger files give a black screen.',
   bgPick:'Choose video or picture',bgNeeds:'Menu files',bgInstalled:'installed',bgMissing:'not downloaded yet',bgInstall:'Download menu files',
-  bgFfOk:'ffmpeg is installed',bgFfNo:'ffmpeg is not installed. It is a free tool that converts your file. Get it at ffmpeg.org',bgMethod:'How to change it',bgMethodD:'Native menu uses Dota\'s own menu layout, needs no downloads and follows Dota updates. The other two are older ways - try them if you get a black screen.',bgLayout:'Standard',bgFiles:'Replace game video',
+  bgFfOk:'ffmpeg is installed',bgFfNo:'ffmpeg was not found. Without it only a ready VP9 .webm works. Get ffmpeg from ffmpeg.org and Chameleon will prepare any file itself.',
   
   selectedSub:'Everything below goes into the mod when you press Apply.',clearAll:'Clear all',nothingSel:'Nothing selected yet.',riverColour:'river colour',background:'background',
   presetsSub:'Save the current selection and load it later.',presetName:'Preset name',saveCurrent:'Save current',load:'Load',noPresets:'No presets yet.',presetLoaded:'Preset loaded',
-  launchSub:'Pick how Dota 2 starts. The selected preset is used by the Launch button.',lpBuiltin:'Built-in',lpCustom:'Your presets',lpName:'Preset name',lpParams:'Launch options',lpSave:'Save preset',lpFlags:'Quick flags',
+  launchSub:'How to start Dota 2. The Launch button uses the selected preset.',lpBuiltin:'Built-in',lpCustom:'Your presets',lpName:'Preset name',lpParams:'Launch options',lpSave:'Save preset',lpFlags:'Quick flags',
   language:'Language',uiLang:'Interface language',uiLangD:'Changes the app language immediately.',itemLang:'Item names language',itemLangD:'Language of item and hero names from the game. Applies after restarting Chameleon.',
   game:'Game',dotaFolder:'Dota 2 folder',notSet:'not set',browse:'Browse',launchParams:'Launch parameters',
-  behaviour:'Behaviour',restoreExit:'Restore on exit',restoreExitD:'Remove the mod from the game when Chameleon closes.',packRes:'Include extra files',packResD:'Adds the replacement effects the chosen skins need.',
+  behaviour:'Behaviour',restoreExit:'Restore on exit',restoreExitD:'Remove the mod from the game when Chameleon closes.',autoReapply:'Re-apply after a Dota update',autoReapplyD:'After a Dota update Chameleon applies your picks again on start, so arcanas and abilities do not break.',packRes:'Include extra files',packResD:'Adds the replacement effects the chosen skins need.',
   packMode:'Size of the mod',packModeD:'Small is enough for almost everything. Large also copies related files.',
-  swap:'Ability effects',swapD:'Some skins change a hero\'s ability effects. Hero only (recommended), All heroes, or Off.',swapHero:'This hero only',swapAll:'All',swapOff:'Off',
-  sigTitle:'Allow online play with the mod',sigD:'Custom folder method only: lets Dota accept the changed files so you can still play online. Removed again when you press Restore.',
+  swap:'Ability effects',swapD:'Some skins also change a hero\'s ability effects. Options: this hero only (recommended), all heroes, or off.',swapHero:'This hero only',swapAll:'All',swapOff:'Off',
+  sigTitle:'Allow online play with the mod',sigD:'Lets Dota accept the changed files so you can play online. Restore puts everything back.',
   heroModel:'Change the hero model for Arcana / Persona',heroModelD:'Needed so the arcana model really replaces the hero.',
-  defMode:'Special items (Roshan, towers, effects …)',defModeD:'Automatic is recommended: replaces what the game has and adds what is missing. Online matches need effects to sit on hero items, which Automatic does.',defAuto:'Automatic',defReplace:'Replace only',defCreate:'Add new only',
-  icons:'Icons',icField:'Item pictures',icFieldD:'Item\'s own icon is the normal choice. "Preview" shows the large preview picture; "Any" uses whatever is available.',icOwn:'Item\'s own icon',icAuto:'Any',icPreview:'Preview',
-  icSource:'Hero pictures',icSourceD:'Automatic loads them from Steam first and from your game as a backup. Item pictures always come from your game.',icSrcAuto:'Automatic',icSrcGame:'From the game',icSrcCdn:'From Steam',
-  icCast:'Fix tinted hero pictures',icCastD:'If a hero picture from the game has a yellow tint, it is not used.',icClear:'Clear picture cache',icStats:'Pictures: from game / from Steam / saved / not found',icCleared:'Icon cache cleared',
+  defMode:'Special items (Roshan, towers, effects …)',defModeD:'"Automatic" (recommended): replaces what exists and adds what is missing. For online matches effects go onto the hero\'s items.',defAuto:'Automatic',defReplace:'Replace only',defCreate:'Add new only',
+  icons:'Icons',icField:'Item pictures',icFieldD:'The item\'s own icon is the normal choice. "Preview" is the big picture, "Any" takes whatever exists.',icOwn:'Item\'s own icon',icAuto:'Any',icPreview:'Preview',
+  icSource:'Hero pictures',icSourceD:'Automatic: Steam first, the game as a backup. Item pictures always come from the game.',icSrcAuto:'Automatic',icSrcGame:'From the game',icSrcCdn:'From Steam',
+  icCast:'Fix tinted hero pictures',icCastD:'If a hero picture from the game has a yellow tint, it is not used.',icClear:'Clear picture cache',icStats:'Pictures: game / web / Steam / saved / not found',icCleared:'Icon cache cleared',
   report:'Last result',noReport:'Nothing built yet. Press Apply.',targets:'targets',noMods:'no modifiers',particleRepl:'particle replacement(s)',heroModelTxt:'hero model',
   stale:'{n} item(s) refer to files that are missing in your game. They are skipped.',
   bgReplaced:'Background changed ({n} files)',bgNotReplaced:'Background was not changed',
@@ -563,44 +721,46 @@ const TR={
   applied:'Mod applied - restart Dota 2',applyFail:'Something went wrong - see Settings › Last result',styleNA:'Style not available',staleMsg:'Dota 2 was updated - click here to apply again',
   building:'Building your mod',buildDone:'Mod is ready',buildFail:'Build failed',elapsed:'elapsed',
   stScan:'Prepare',stBuild:'Rewrite',stResources:'Resources',stExtras:'Extras',stWrite:'Write',stRegister:'Register',
-  taunt:'taunt',gem:'gem',
+  taunt:'taunt',gem:'gem',kinetic2:'kinetic gem',
   ld_tag:'Dota 2 cosmetic mod builder',ld_start:'Starting…',ld_files:'Opening game files',ld_loc:'Reading names',ld_items:'Reading items',ld_heroes:'Reading heroes',ld_cats:'Sorting',ld_cache:'Saving',ld_done:'Ready',ld_fail:'Could not read the game. Check the Dota 2 folder in Settings.'},
- ru:{starNever:'Больше не спрашивать',starLater:'Позже',starOpen:'Поставить звезду',starText:'Нравится Chameleon? Звезда на GitHub очень помогает.',itemOnOff:'Включить / выключить этот предмет',removeFromGame:'Убрать мод из игры',icBoth:'Игра + веб',icWeb:'Веб',icGame:'Игра',icItemSrcD:'Файлов игры, веб-серверов Steam (поиск по названию предмета) или сначала игра, а веб - как запасной вариант.',icItemSrc:'Картинки предметов из',bgDim:'Затемнение',bgBlur:'Размытие',webIconsD:'Если у предмета нет картинки в файлах игры, пробовать загрузить её с веб-серверов Steam.',webIcons:'Картинки предметов ещё и из интернета',updD:'При запуске ищет более новый Chameleon на GitHub и предлагает скачать.',updTitle:'Проверять обновления',newVersion:'Доступна новая версия {v} - нажми, чтобы скачать',modPaused:'мод на паузе',noPreview:'Для этого звук в файлах игры не найден',preview:'Прослушать',item_effects:'Эффекты способностей предметов',multikill_banners:'Баннеры мультикиллов',rpcD:'Показывает в профиле Discord, что ты делаешь в Chameleon (нужен запущенный Discord).',rpcTitle:'Статус в Discord',filesOnlyD:'Собирает мод только заменой файлов (без данных предметов), как многие другие инструменты. Выборы, которым нужны данные предметов, пропускаются.',filesOnly:'Экспериментально: только файлы',stockModelsD:'Записывает выбранные модели под родными именами файлов игры, поэтому они остаются после перезахода в матч. Заодно мод меньше весит.',stockModels:'Сохранять модели после перезахода',langFolderD:'Какую языковую папку Dota использовать. «Запуск» сам добавляет нужный параметр -language; если запускаешь Dota сам, добавь его в параметры запуска Steam.',langFolder:'Папка языка',instCustom:'Своя папка (старый способ)',instLang:'Папка языка',instMethodD:'',instMethod:'Куда ставить мод',bgMenu:'Родное меню (рекомендуется)',streak:'Эффекты серий убийств',fxSlot:'Слот',fxHint:'Поставь готовый эффект из игры (Frostbloom, свечения, дым, лава, пески …) на любой слот этого героя. Сначала слот, затем эффект.',fxTab:'Эффекты предметов',effBoth:'Оба',effHero:'На предметах героев',effSlot:'В слоте экипировки',effModeD:'В слоте экипировки: видно в экипировке Dota (рекомендуется). На предметах героев: работает и в матчах с другими игроками, но может выглядеть привязанным к предмету. Оба - и то и другое.',effMode:'Эмблемы и эффекты на героях',cclear:'Очистить кэш',stepOf:'Шаг {n} из {m}',restore:'Сброс',launch:'Запуск',apply:'Применить',ready:'Готово',modOn:'мод активен',modOff:'мод не применён',
+ ru:{starTitle:'Нравится Chameleon?',homeNews:'Новости и обновления — Telegram @chameleontool',starNever:'Больше не спрашивать',starLater:'Позже',starOpen:'Поставить звезду',starText:'Звезда на GitHub — самый простой способ поддержать проект, и благодаря ей его находят другие игроки.',itemOnOff:'Включить / выключить этот предмет',removeFromGame:'Убрать мод из игры',icBoth:'Игра + веб',icWeb:'Веб',icGame:'Игра',icItemSrcD:'Откуда брать картинки предметов: из файлов игры, из Steam Market (ищем по названию) или сначала из игры, а если там нет — из интернета.',icItemSrc:'Картинки предметов из',bgDim:'Затемнение',bgBlur:'Размытие',webIconsD:'Если в файлах игры нет картинки предмета, взять её со Steam Market.',webIcons:'Картинки предметов ещё и из интернета',updD:'При запуске ищет более новый Chameleon на GitHub и предлагает скачать.',updTitle:'Проверять обновления',newVersion:'Доступна новая версия {v} - нажми, чтобы скачать',modPaused:'мод на паузе',noPreview:'Для этого звук в файлах игры не найден',preview:'Прослушать',item_effects:'Эффекты способностей предметов',multikill_banners:'Баннеры мультикиллов',rpcD:'Показывает друзьям в Discord, чем вы заняты в Chameleon. Нужен запущенный Discord.',rpcTitle:'Статус в Discord',stockModelsD:'Записывает модели под родными именами файлов игры: так они не пропадают после перезахода в матч, а мод весит меньше.',stockModels:'Сохранять модели после перезахода',streak:'Эффекты серий убийств',effBoth:'Оба',effHero:'На предметах героев',effSlot:'В слоте экипировки',effModeD:'В слоте — эффект виден в экипировке Dota (рекомендуется). На предметах героя — работает и в обычных матчах. Оба — и там, и там.',effMode:'Эмблемы и эффекты на героях',cclear:'Очистить кэш',stepOf:'Шаг {n} из {m}',restore:'Сброс',launch:'Запуск',apply:'Применить',ready:'Готово',modOn:'мод активен',modOff:'мод не применён',
   home:'Главная',heroes:'Герои',extras:'Каталог',favs:'Избранное',launchp:'Запуск',world:'Мир',selected:'Выбрано',presets:'Пресеты',settings:'Настройки',
   loading:'Загрузка…',working:'Работаю…',search:'Поиск…',heroSearch:'Поиск по герою…',searchHeroes:'Поиск героев…  ( / )',
-  homeTitle:'Твой гардероб Dota 2',homeSub:'Свежие новости в Telegram: @chameleontool.\nНе работают: курсоры, фон главного меню, предпросмотр звука, дикторы и мегакиллы.\n Возможны баги каталога: отображение насмешек, несуществующих скинов и других предметов.',
+  homeTitle:'Твой гардероб Dota 2',homeSub:'Выбирай скины героев, башен, курьеров, погоду и многое другое. Всё записывается в один небольшой файл и в любой момент убирается.',
   browseHeroes:'К героям',openCatalog:'Открыть каталог',featured:'Подборка скинов',shuffle:'Перемешать',
   statHeroes:'Героев',statItems:'Предметов',statSelected:'Выбрано',
   cosmetics:'Косметика',arcana:'Аркана',persona:'Персона',taunts:'Насмешки',gems:'Самоцветы',allSlots:'Все слоты',nothingHero:'Для этого героя ничего нет.',
-  modsApplied:'Применено модов: {n}',appliedSlot:'применено {n}',gemHint:'Выбери самоцвет для арканы этого героя (например, Призматик). Один самоцвет на героя.',
+  kineticTag:'КИНЕТИК',kinetic:'кинетик',kinAll:'все анимации',kinHeader:'Кинетические самоцветы',gemColorsHead:'Цветные самоцветы',kineticHint:'Меняют анимации героя: стойку, атаки, бег. Вшиваются в модель — гем в игре не нужен.',
+  modsApplied:'Применено модов: {n}',appliedSlot:'применено {n}',gemHint:'Цветной гем перекрашивает аркану героя и всё, что подчиняется гему. У героя один гем; свой цвет ниже важнее.',gemSetsNote:'Также красит: {list}.',cursorRepTitle:'Пак курсоров',cursorRepLive:'Dota 2 держит экипированный пак «{p}» поверх штатных файлов и возвращает его при каждом запуске. Снимите его в экипировке Dota (слот курсора), чтобы заработал выбранный здесь.',cursorRepInstalled:'перезаписано файлов: {n}',cursorRepRestored:'штатные курсоры возвращены ({n} файл(ов))',cursorRepSame:'уже установлен — менять нечего',
+  customColor:'Свой цвет',customColorSub:'Любой оттенок - красит те же файлы, что и гем',appearance:'Оформление',rarColors:'Цвета редкости',rarColorsD:'Монохром — один спокойный тон. Цвета — настоящие цвета редкостей Dota 2.',rarMono:'Монохром',rarColorsOn:'Цвета',pickColor:'Цвет самоцвета',pipette:'Пипетка',hex:'Hex',applyColor:'Установить цвет',colorSet:'Цвет установлен',colorOff:'Цвет убран',pipetteNA:'Пипетки тут нет - введи hex-код вручную',noArcanaColor:'Этому герою пока нечего красить',
   sortAz:'А–Я',sortRarity:'Редкость',sortSel:'Выбранные первыми',selOnly:'Только выбранные',noItems:'Ничего не найдено.',
-  extrasSub:'Всё, что нашлось в твоей игре, по разделам. Клик по карточке - выбрать, ещё клик - снять.',
-  catEmpty:'В файлах твоей игры для этого ничего не нашлось.',catEmptyD:'Так бывает после большого обновления Dota. Попробуй «Пересобрать список» в настройках.',
+  extrasSub:'Всё, что нашлось в игре, по разделам. Клик - выбрать, ещё клик - снять.',
+  catEmpty:'В файлах твоей игры для этого ничего не нашлось.',catEmptyD:'Бывает после крупного обновления Dota. Попробуйте «Пересобрать список» в настройках.',
   grp_world:'Мир',grp_units:'Юниты и здания',grp_items:'Предметы',grp_effects:'Эффекты',grp_interface:'Интерфейс',grp_kills:'Эффекты убийств',grp_sound:'Звук',
   weather:'Погода',terrain:'Ландшафт',shaders:'Шейдеры карты',towers:'Башни',creeps:'Крипы',ancients:'Древние',roshan:'Рошан',tormentor:'Торменторы',statues:'Статуи героев',
   wards:'Варды',couriers:'Курьеры',courier_effects:'Эффекты курьера',emblems:'Эмблемы и эффигии',
-  head_effects:'Эффекты головы',teleport_effects:'Эффекты телепорта',blink_effects:'Эффекты блинка',death_effects:'Эффекты смерти',kill_effects:'Эффекты убийства',
+  head_effects:'Эффекты головы',teleport_effects:'Эффекты телепорта',blink_effects:'Эффекты блинка',death_effects:'Эффекты смерти',kill_effects:'Эффекты убийства',statues:'Статуи героев',
   hud:'Скины HUD',cursors:'Курсоры',loadings:'Загрузочные экраны',versus:'Экраны Versus',music:'Музыка',mega_kills:'Мегакиллы',announcers:'Дикторы',
   favSub:'Предметы, отмеченные звездой. Клик по карточке - выбрать.',favNone:'Избранного пока нет - наведи на карточку и нажми звезду.',addFav:'В избранное',
-  worldSub:'Цвет реки и своя картинка или видео для главного меню.',river:'Река',riverSub:'Используются варианты реки, которые уже есть в игре. Выбери и нажми «Применить».',def:'По умолчанию',
-  bg:'Фон главного меню (Не работает)',bgHint:'Выбери видео (.mp4 .webm .gif) или картинку. Оно играет за главным меню (но не в просмотре героя). Размытие и затемнение делают кнопки читаемее. Chameleon обрезает до 30 секунд и примерно 12 МБ - файлы больше дают чёрное меню.',
+  worldSub:'Цвет реки и своя картинка или видео для главного меню.',river:'Река',riverSub:'Это варианты реки, которые уже есть в игре. Выберите цвет и нажмите «Применить».',def:'По умолчанию',
+  bg:'Фон главного меню',bgHint:'Видео (.mp4 .webm .gif) или картинка за главным меню. Размытие и затемнение помогают читать кнопки. Chameleon сам обрежет ролик до 30 секунд и примерно 12 МБ: файлы больше дают чёрный экран.',
   bgPick:'Выбрать видео или картинку',bgNeeds:'Файлы меню',bgInstalled:'установлены',bgMissing:'ещё не скачаны',bgInstall:'Скачать файлы меню',
-  bgFfOk:'ffmpeg установлен',bgFfNo:'ffmpeg не установлен. Это бесплатная программа, которая подготавливает файл. Скачай на ffmpeg.org',bgMethod:'Как менять',bgMethodD:'Родное меню использует собственную раскладку Dota, ничего не качает и следует за обновлениями. Остальные два - старые способы, пробуй при чёрном экране.',bgLayout:'Обычный',bgFiles:'Замена видео игры',
+  bgFfOk:'ffmpeg установлен',bgFfNo:'ffmpeg не найден — без него подойдёт только готовый VP9 .webm. Скачайте ffmpeg с ffmpeg.org, и Chameleon подготовит любой файл сам.',
   
   selectedSub:'Всё ниже попадёт в мод после нажатия «Применить».',clearAll:'Очистить всё',nothingSel:'Пока ничего не выбрано.',riverColour:'цвет реки',background:'фон',
   presetsSub:'Сохрани текущий выбор и загрузи позже.',presetName:'Название пресета',saveCurrent:'Сохранить текущий',load:'Загрузить',noPresets:'Пресетов пока нет.',presetLoaded:'Пресет загружен',
-  launchSub:'Выбери, как запускать Dota 2. Выбранный пресет использует кнопка «Запуск».',lpBuiltin:'Встроенные',lpCustom:'Твои пресеты',lpName:'Название пресета',lpParams:'Параметры запуска',lpSave:'Сохранить пресет',lpFlags:'Быстрые флаги',
+  launchSub:'Как запускать Dota 2. Кнопка «Запуск» использует выбранный пресет.',lpBuiltin:'Встроенные',lpCustom:'Твои пресеты',lpName:'Название пресета',lpParams:'Параметры запуска',lpSave:'Сохранить пресет',lpFlags:'Быстрые флаги',
   language:'Язык',uiLang:'Язык интерфейса',uiLangD:'Меняет язык приложения сразу.',itemLang:'Язык названий предметов',itemLangD:'Язык названий предметов и героев из игры. Вступит в силу после перезапуска Chameleon.',
   game:'Игра',dotaFolder:'Папка Dota 2',notSet:'не задана',browse:'Обзор',launchParams:'Параметры запуска',
-  behaviour:'Поведение',restoreExit:'Сбрасывать при выходе',restoreExitD:'Убирать мод из игры при закрытии Chameleon.',packRes:'Добавлять доп. файлы',packResD:'Добавляет заменяющие эффекты, нужные выбранным скинам.',
+  behaviour:'Поведение',restoreExit:'Сбрасывать при выходе',restoreExitD:'Убирать мод из игры при закрытии Chameleon.',autoReapply:'Пере-применять после обновления Dota',autoReapplyD:'После обновления Dota Chameleon при запуске сам применит ваш выбор заново — арканы и способности не слетят.',packRes:'Добавлять доп. файлы',packResD:'Добавляет заменяющие эффекты, нужные выбранным скинам.',
   packMode:'Размер мода',packModeD:'Малый подходит почти всегда. Большой копирует ещё и связанные файлы.',
-  swap:'Эффекты способностей',swapD:'Некоторые скины меняют эффекты способностей героя. Только этот герой (рекомендуется), Все герои или Выкл.',swapHero:'Только этот герой',swapAll:'Все',swapOff:'Выкл',
-  sigTitle:'Разрешить онлайн-игру с модом',sigD:'Только для способа «своя папка»: позволяет Dota принять изменённые файлы, чтобы можно было играть онлайн. При сбросе убирается.',
+  swap:'Эффекты способностей',swapD:'Некоторые скины заодно меняют эффекты способностей героя. Варианты: только этот герой (рекомендуется), все герои или выкл.',swapHero:'Только этот герой',swapAll:'Все',swapOff:'Выкл',
+  sigTitle:'Разрешить онлайн-игру с модом',sigD:'Нужно, чтобы Dota приняла изменённые файлы и можно было играть онлайн. «Сброс» всё возвращает.',
   heroModel:'Менять модель героя для Арканы / Персоны',heroModelD:'Нужно, чтобы модель арканы действительно заменяла героя.',
-  defMode:'Особые предметы (Рошан, башни, эффекты …)',defModeD:'Рекомендуется «Автоматически»: заменяет то, что есть в игре, и добавляет недостающее. Для онлайн-матчей эффекты крепятся к предметам героев - так и делает автоматический режим.',defAuto:'Автоматически',defReplace:'Только замена',defCreate:'Только добавить',
-  icons:'Иконки',icField:'Картинки предметов',icFieldD:'Обычный выбор - собственная иконка предмета. «Превью» показывает большую картинку, «Любая» берёт что найдётся.',icOwn:'Иконка предмета',icAuto:'Любая',icPreview:'Превью',
-  icSource:'Картинки героев',icSourceD:'Автоматически: сначала из Steam, а из игры - как запасной вариант. Картинки предметов всегда берутся из игры.',icSrcAuto:'Автоматически',icSrcGame:'Из игры',icSrcCdn:'Из Steam',
-  icCast:'Исправлять оттенок картинок героев',icCastD:'Если картинка героя из игры с жёлтым оттенком, она не используется.',icClear:'Очистить кэш картинок',icStats:'Картинки: из игры / из Steam / сохранённые / не найдено',icCleared:'Кэш иконок очищен',
+  defMode:'Особые предметы (Рошан, башни, эффекты …)',defModeD:'«Автоматически» (рекомендуется): заменяет то, что есть, и добавляет недостающее. Для онлайн-матчей эффекты садятся на предметы героя.',defAuto:'Автоматически',defReplace:'Только замена',defCreate:'Только добавить',
+  icons:'Иконки',icField:'Картинки предметов',icFieldD:'Обычный выбор — собственная иконка предмета. «Превью» — крупная картинка, «Любая» — что найдётся.',icOwn:'Иконка предмета',icAuto:'Любая',icPreview:'Превью',
+  icSource:'Картинки героев',icSourceD:'Автоматически: сначала Steam, потом игра. Картинки предметов - всегда из игры.',icSrcAuto:'Автоматически',icSrcGame:'Из игры',icSrcCdn:'Из Steam',
+  icCast:'Исправлять оттенок картинок героев',icCastD:'Если картинка героя из игры с жёлтым оттенком, она не используется.',icClear:'Очистить кэш картинок',icStats:'Картинки: игра / веб / Steam / сохранённые / не найдено',icCleared:'Кэш иконок очищен',
   report:'Последний результат',noReport:'Ещё ничего не собрано. Нажми «Применить».',targets:'целей',noMods:'нет модификаторов',particleRepl:'замен частиц',heroModelTxt:'модель героя',
   stale:'Ссылок на файлы, которых нет в твоей игре: {n}. Они пропускаются.',
   bgReplaced:'Фон изменён (файлов: {n})',bgNotReplaced:'Фон не изменён',
@@ -608,7 +768,7 @@ const TR={
   applied:'Мод применён - перезапусти Dota 2',applyFail:'Что-то пошло не так - смотри Настройки › Последний результат',styleNA:'Стиль недоступен',staleMsg:'Dota 2 обновилась - нажми сюда, чтобы применить заново',
   building:'Собираю мод',buildDone:'Мод готов',buildFail:'Сборка не удалась',elapsed:'прошло',
   stScan:'Подготовка',stBuild:'Правка',stResources:'Ресурсы',stExtras:'Допы',stWrite:'Запись',stRegister:'Регистрация',
-  taunt:'насмешка',gem:'самоцвет',
+  taunt:'насмешка',gem:'самоцвет',kinetic2:'кинетический самоцвет',
   ld_tag:'Сборщик косметики для Dota 2',ld_start:'Запуск…',ld_files:'Открываю файлы игры',ld_loc:'Читаю названия',ld_items:'Читаю предметы',ld_heroes:'Читаю героев',ld_cats:'Раскладываю',ld_cache:'Сохраняю',ld_done:'Готово',ld_fail:'Не удалось прочитать игру. Проверь папку Dota 2 в настройках.'}
 };
 let LANG='en';
@@ -622,7 +782,9 @@ const S={heroes:[],cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},
 const NAV=[['home','i-home'],['heroes','i-heroes'],['extras','i-extras'],['world','i-world'],['favs','i-star'],['sp'],['queue','i-queue'],['launch','i-rocket'],['presets','i-preset'],['settings','i-settings']];
 const NAVT={home:'home',heroes:'heroes',extras:'extras',world:'world',favs:'favs',queue:'selected',launch:'launchp',presets:'presets',settings:'settings'};
 const ORDER=NAV.filter(n=>n[0]!=='sp').map(n=>n[0]);
-const RAR={common:'--r-common',uncommon:'--r-uncommon',rare:'--r-rare',mythical:'--r-mythical',legendary:'--r-legendary',immortal:'--r-immortal',arcana:'--r-arcana',ancient:'--r-ancient',seasonal:'--r-seasonal'};
+const RAR_COLORS={common:'--r-common',uncommon:'--r-uncommon',rare:'--r-rare',mythical:'--r-mythical',legendary:'--r-legendary',immortal:'--r-immortal',arcana:'--r-arcana',ancient:'--r-ancient',seasonal:'--r-seasonal'};
+const RAR_MONO={common:'--r-common-mono',uncommon:'--r-uncommon-mono',rare:'--r-rare-mono',mythical:'--r-mythical-mono',legendary:'--r-legendary-mono',immortal:'--r-immortal-mono',arcana:'--r-arcana-mono',ancient:'--r-ancient-mono',seasonal:'--r-seasonal-mono'};
+const RAR=RAR_MONO;   /* the monochrome set is the default; the settings switch swaps the object */
 const RANK={common:0,uncommon:1,rare:2,mythical:3,legendary:4,immortal:5,ancient:6,arcana:7,seasonal:2};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -648,14 +810,19 @@ function lazy(root){
   (root||document).querySelectorAll('img[data-ik]:not([src]):not([data-q])').forEach(i=>{i.setAttribute('data-q','1');io.observe(i)});
 }
 function showIcon(img,b64){img.onload=()=>{img.parentNode.classList.add('loaded')};img.src='data:image/png;base64,'+b64}
+const _iconOrder=[];
+function keepIcon(k,b64){                        // a long session scrolls past thousands of items:
+  if(!(k in S.icons)){_iconOrder.push(k);          // keep the newest 700 pictures, drop the oldest
+    if(_iconOrder.length>700)_iconOrder.splice(0,100).forEach(old=>{delete S.icons[old]})}
+  S.icons[k]=b64}
 function fetchIcon(img){
   const k=img.getAttribute('data-ik');
   if(S.icons[k]){showIcon(img,S.icons[k]);return}
   const p=img.getAttribute('data-kind')==='hero'?cham.get_hero_icon(img.getAttribute('data-n'),128):cham.get_item_icon(img.getAttribute('data-n'),img.getAttribute('data-path')||'',128);
-  p.then(b=>{if(b){S.icons[k]=b;showIcon(img,b)}});
+  p.then(b=>{if(b){keepIcon(k,b);showIcon(img,b)}});
 }
-function onIconReady(key,b64){if(!b64)return;S.icons[key]=b64;document.querySelectorAll('img[data-ik="'+key+'"]').forEach(i=>{if(!i.getAttribute('src'))showIcon(i,b64)})}
-function resetIcons(){S.icons={};document.querySelectorAll('img[data-ik]').forEach(i=>{i.removeAttribute('src');i.removeAttribute('data-q');i.parentNode.classList.remove('loaded')});lazy(document)}
+function onIconReady(key,b64){if(!b64)return;keepIcon(key,b64);document.querySelectorAll('img[data-ik="'+key+'"]').forEach(i=>{if(!i.getAttribute('src'))showIcon(i,b64)})}
+function resetIcons(){S.icons={};_iconOrder.length=0;document.querySelectorAll('img[data-ik]').forEach(i=>{i.removeAttribute('src');i.removeAttribute('data-q');i.parentNode.classList.remove('loaded')});lazy(document)}
 
 /* ================= navigation ================= */
 function buildNav(){
@@ -688,23 +855,21 @@ function moveNavPill(page,instant){
     return;
   }
   const dist=Math.abs(y-_lastNavY);
-  // Длительность и эффект "капли" (растяжение) зависят от расстояния
-  const dur=Math.min(0.62,0.26+dist*0.00065).toFixed(2)+'s';
-  const stretch=Math.min(1.42,1+dist*0.00085).toFixed(2);
+  // одна плавная трансформация к цели: длительность от расстояния, лёгкое растяжение по ходу движения
+  const dur=Math.min(0.5,0.22+dist*0.0006).toFixed(2)+'s';
+  const stretch=Math.min(1.22,1+dist*0.0009).toFixed(2);
   const squish=(1/Math.sqrt(stretch)).toFixed(2);
 
   pill.style.setProperty('--ndur',dur);
-  pill.style.setProperty('--ny',((y+_lastNavY)/2)+'px');
+  pill.style.setProperty('--ny',y+'px');
   pill.style.setProperty('--nsy',stretch);
   pill.style.setProperty('--nsx',squish);
   pill.style.opacity='1';
-
   clearTimeout(pill._t);
-  pill._t=setTimeout(()=>{
-    pill.style.setProperty('--ny',y+'px');
+  pill._t=setTimeout(()=>{                       // капля собирается обратно уже на месте
     pill.style.setProperty('--nsy','1');
     pill.style.setProperty('--nsx','1');
-  },Math.min(140,40+dist*0.18));
+  },Math.max(60,parseFloat(dur)*1000-40));
   _lastNavY=y;
 }
 
@@ -721,7 +886,8 @@ function go(p,opts){
   const prevEl=$('p-'+prev),el=$('p-'+p);
   if(prev&&prev!==p&&prevEl&&!opts.still){
     const b1=document.querySelector('.nav[data-go="'+prev+'"]'),b2=document.querySelector('.nav[data-go="'+p+'"]');
-    const distPx=(b1&&b2)?(b2.getBoundingClientRect().top-b1.getBoundingClientRect().top):((ORDER.indexOf(p)-ORDER.indexOf(prev))*48);
+    let distPx=(b1&&b2)?(b2.getBoundingClientRect().top-b1.getBoundingClientRect().top):0;
+    if(!distPx){const oi=ORDER.indexOf(p)-ORDER.indexOf(prev);distPx=oi*48}   // no layout yet (early frame / headless test): fall back to the tab order
     const steps=Math.max(1,Math.abs(distPx)/48);
     const dy=Math.sign(distPx||1)*Math.min(72,18+steps*10);
     const dur=Math.min(0.54,0.32+steps*0.034).toFixed(3)+'s';
@@ -733,7 +899,7 @@ function go(p,opts){
     el.style.setProperty('--dur',dur);
     el.classList.remove('leaving');
     el.classList.add('on','slide');
-    _leaveTimer=setTimeout(()=>{prevEl.classList.remove('leaving')},560);
+    _leaveTimer=setTimeout(()=>{prevEl.classList.remove('leaving')},parseFloat(dur)*1000+140);
 
   }else{
     if(prevEl)prevEl.classList.remove('on','slide','leaving');
@@ -749,7 +915,7 @@ function go(p,opts){
 const head=(icon,title,sub,extra)=>'<div class="phead"><div class="pi">'+ic(icon)+'</div><div class="grow"><h1>'+esc(title)+'</h1>'+(sub?'<div class="sub" style="margin:2px 0 0">'+esc(sub)+'</div>':'')+'</div>'+(extra||'')+'</div>';
 
 /* ================= state refresh (no re-render) ================= */
-const totalSelected=()=>{const A=S.active;return Object.keys(A.overrides||{}).length+(A.river_color&&A.river_color!=='default'?1:0)+(A.background?1:0)};
+const totalSelected=()=>{const A=S.active;return Object.keys(A.overrides||{}).length+(A.river_color&&A.river_color!=='default'?1:0)+(A.background?1:0)+Object.keys(A.gem_colors||{}).length};
 function refresh(cb){
   cham.get_active_overrides().then(a=>{S.active=J(a)||{};return cham.get_favorite_names()}).then(f=>{const m={};(J(f)||[]).forEach(n=>{m[n]=1});S.favs=m;return cham.get_applied_counts()}).then(c=>{
     S.counts=J(c)||{heroes:{},slots:{}};
@@ -762,6 +928,13 @@ function refresh(cb){
 const isSel=name=>{const o=(S.active.overrides||{});for(const k in o)if(o[k]===name)return true;return false};
 const keysFor=name=>{const o=(S.active.overrides||{}),out=[];for(const k in o)if(o[k]===name)out.push(k);return out};
 function patchSelection(){
+  const cc=document.querySelector('.ccard[data-act="gemcolor"]');
+  if(cc){const gc=(S.active.gem_colors||{})[S.cur];cc.classList.toggle('sel',!!gc);
+    const tt=cc.querySelector('.tt');
+    if(tt){const hex=gc?('#'+gc.map(x=>('0'+Math.round(x).toString(16)).slice(-2)).join('')).toUpperCase():'';
+      tt.innerHTML=esc(t('customColor'))+(gc?' <span style="color:rgb('+gc[0]+','+gc[1]+','+gc[2]+')">'+hex+'</span>':'')}
+    const big=cc.querySelector('.big');
+    if(big&&gc)big.style.background='rgb('+gc[0]+','+gc[1]+','+gc[2]+')'}
   document.querySelectorAll('.card[data-n]').forEach(c=>{
     const n=c.getAttribute('data-n'),on=isSel(n);
     if(c.classList.contains('sel')!==on)c.classList.toggle('sel',on);
@@ -793,22 +966,26 @@ function patchCounts(){
 function afterChange(){refresh(()=>{patchSelection();patchCounts()})}
 
 /* ================= cards / grids ================= */
-const rc=it=>{let r=String(it.rarity||'').replace('rarity_','').toLowerCase();if(it.is_arcana)r='arcana';return 'var('+(RAR[r]||'--r-common')+')'};
+let RARITY_COLORS_ON=false;
+const rc=it=>{const M=RARITY_COLORS_ON?RAR_COLORS:RAR_MONO;let r=String(it.rarity||'').replace('rarity_','').toLowerCase();if(it.is_arcana)r='arcana';return 'var('+(M[r]||'--r-common-mono')+')'};
 function card(it,ctx,i){
   S.reg[it.name]=it;const sel=isSel(it.name);const snd=/^cat:(music|announcers|mega_kills)$/.test(ctx)?'<span class="play" data-act="preview" data-n="'+esc(it.name)+'" title="'+esc(t('preview'))+'">'+ic('i-play','sm')+'</span>':'';
-  const tag=it.is_arcana?'<span class="tag arc">'+esc(t('arcana').toUpperCase())+'</span>':(it.is_persona?'<span class="tag">'+esc(t('persona').toUpperCase())+'</span>':'');
+  const tag=it.is_arcana?'<span class="tag arc">'+esc(t('arcana').toUpperCase())+'</span>':(it.is_persona?'<span class="tag">'+esc(t('persona').toUpperCase())+'</span>':(it.is_kinetic?'<span class="tag">'+esc(t('kineticTag'))+'</span>':''));
   let styles='';
   if(it.styles&&it.styles.length>1){
     const cur=(S.active.styles||{})[it.name];
     styles='<div class="styles">'+it.styles.map((s,ix)=>{const on=cur!=null?String(cur)===String(s.id):ix===0;return '<span class="chip'+(on&&sel?' on':'')+'" data-act="style" data-n="'+esc(it.name)+'" data-s="'+s.id+'" data-ctx="'+esc(ctx)+'">'+esc(s.name||('Style '+(ix+1)))+'</span>'}).join('')+'</div>';
   }
   const rar=String(it.rarity||'').replace('rarity_','');
+  const kinLine=it.is_kinetic?'<div class="m">'+esc((it.activities||[]).map(actName).join(' · '))+'</div>':'';
   return '<div class="card'+(sel?' sel':'')+(i>=40?' late':'')+'" style="--i:'+Math.min(i||0,18)+';--rc:'+rc(it)+'" data-act="pick" data-n="'+esc(it.name)+'" data-ctx="'+esc(ctx)+'">'
    +ph('item',it,'','<span class="acts">'+snd+'<span class="star'+(S.favs[it.name]?' on':'')+'" data-act="fav" data-n="'+esc(it.name)+'" title="'+esc(t('addFav'))+'">'+ic('i-star','sm')+'</span></span>'+'<span class="tick">'+CHECK+'</span>'+tag)+'<div class="bar"></div>'
-   +'<div class="info"><div class="t">'+(it.gem_color?'<i class="gdot" style="background:rgb('+esc(it.gem_color)+')"></i>':'')+esc(nameOf(it))+'</div>'+(rar?'<div class="m">'+esc(rar)+'</div>':'')+styles+'</div></div>';
+   +'<div class="info"><div class="t">'+(it.gem_color?'<i class="gdot" style="background:rgb('+esc(it.gem_color)+')"></i>':'')+esc(nameOf(it))+'</div>'+(kinLine||(rar&&!it.is_kinetic?'<div class="m">'+esc(rar)+'</div>':''))+styles+'</div></div>';
 }
 /* fills a grid in small frames so a 600-card tab never blocks the UI */
+function settle(el){if(el.dataset.painted)el.classList.add('settled');else{el.dataset.painted='1';setTimeout(()=>el.classList.add('settled'),1200)}}
 function fillGrid(el,items,ctx){
+  settle(el);
   const tok=S.rt;let i=0;const CH=36;
   (function step(){
     if(tok!==S.rt||!el.isConnected)return;
@@ -828,10 +1005,15 @@ function prepare(list,q){
   return out;
 }
 const toolbar=()=>'<select class="sm" data-act="sort"><option value="az"'+(S.sort==='az'?' selected':'')+'>'+esc(t('sortAz'))+'</option><option value="rarity"'+(S.sort==='rarity'?' selected':'')+'>'+esc(t('sortRarity'))+'</option></select>'
-  +'<div class="seg sm" id="densSeg">'+['s','m','l'].map(d=>'<div class="s'+(S.dens===d?' on':'')+'" data-act="dens" data-v="'+d+'">'+d.toUpperCase()+'</div>').join('')+'</div>'
+  +'<div class="seg sm densSeg">'+['s','m','l'].map(d=>'<div class="s'+(S.dens===d?' on':'')+'" data-act="dens" data-v="'+d+'">'+d.toUpperCase()+'</div>').join('')+'</div>'
   ;
-function setDens(d){S.dens=d;document.querySelectorAll('.igrid').forEach(g=>{g.classList.remove('d-s','d-m','d-l');g.classList.add('d-'+d)});
-  const s=$('densSeg');if(s)s.querySelectorAll('.s').forEach(x=>x.classList.toggle('on',x.getAttribute('data-v')===d));cham.set_option('ui_density',d)}
+function setDens(d){
+  S.dens=d;
+  document.querySelectorAll('.densSeg').forEach(sg=>sg.querySelectorAll('.s').forEach(x=>x.classList.toggle('on',x.getAttribute('data-v')===d)));
+  syncGliders(document,true);
+  raf(()=>document.querySelectorAll('.igrid').forEach(g=>{g.classList.remove('d-s','d-m','d-l');g.classList.add('d-'+d)}));
+  clearTimeout(S._dt);S._dt=setTimeout(()=>cham.set_option('ui_density',d),250);
+}
 const ripple=(e,el)=>{const r=el.getBoundingClientRect(),s=document.createElement('span');s.className='rip';s.style.left=(e.clientX-r.left)+'px';s.style.top=(e.clientY-r.top)+'px';el.appendChild(s);setTimeout(()=>s.remove(),650)};
 function pick(name,ctx){
   if(isSel(name)){keysFor(name).forEach(k=>cham.remove_override(k));setTimeout(afterChange,70);return}
@@ -839,6 +1021,7 @@ function pick(name,ctx){
   if(kind==='hero')cham.apply_skin('heroes',p[1],name,'');
   else if(kind==='taunt')cham.apply_skin('taunts',p[1],name,'');
   else if(kind==='gem')cham.apply_skin('gems',p[1],name,'');
+  else if(kind==='kinetic')cham.apply_skin('kinetics',p[1],name,'');
   else if(kind==='cat')cham.apply_skin(p[1],'',name,'');
   setTimeout(afterChange,70);
 }
@@ -849,18 +1032,101 @@ function pickStyle(name,id,ctx){
   });
 }
 
+
+/* ================= prismatic colour picker ================= */
+/* five rows of six, each row one family: fire, nature, water, magic, shades - so the eye finds
+   a colour instead of scanning a random rainbow (the old flat list was exactly that) */
+const GEM_PALETTE=[
+  ['#ff3b30','#ff7a1a','#ffb300','#f5d90a','#b45309','#7c2d12'],
+  ['#84cc16','#22c55e','#10b981','#14b8a6','#0d9488','#065f46'],
+  ['#22d3ee','#38bdf8','#3b82f6','#4f46e5','#6366f1','#312e81'],
+  ['#a78bfa','#a855f7','#d946ef','#ec4899','#f43f5e','#9f1239'],
+  ['#ffffff','#e4e4e7','#a1a1aa','#52525b','#27272a','#0a0a0a']
+];
+const ACT_RU={IDLE:'стойка',RUN:'бег',ATTACK:'атака',CAST:'каст',DEATH:'смерть',TAUNT:'насмешка',ABILITY:'способность',SPAWN:'появление',LOADOUT:'экипировка',VICTORY:'победа',TELEPORT:'телепорт',CHANNEL:'каналинг',IDLE_RARE:'редкая стойка',ATTACK_EVENT:'событие атаки',CAST_ABILITY_1:'каст 1-й',CAST_ABILITY_2:'каст 2-й',CAST_ABILITY_3:'каст 3-й',CAST_ABILITY_4:'каст 4-й'};
+const actName=a=>{if(a==='ALL')return t('kinAll');const k=String(a).replace(/^ACT_DOTA_/i,'');const ru=ACT_RU[k.toUpperCase()];if(LANG==='ru'&&ru)return ru;return k.toLowerCase().replace(/_/g,' ')};
+function customColorCard(){
+  const gc=(S.active.gem_colors||{})[S.cur];
+  const col=gc?('rgb('+gc[0]+','+gc[1]+','+gc[2]+')'):'';
+  const hex=gc?('#'+gc.map(x=>('0'+Math.round(x).toString(16)).slice(-2)).join('')):'#38bdf8';
+  const sets=S.catalog&&S.catalog.gem_sets;
+  const sub=(sets&&sets.length>1)?t('gemSetsNote',{list:sets.join(', ')}):t('customColorSub');
+  return '<div class="ccard'+(gc?' sel':'')+'" data-act="gemcolor" style="color:'+col+'">'
+    +'<div class="big" style="background:'+(gc?col:'conic-gradient(from 20deg,#ff4a3c,#ffb300,#22c55e,#38bdf8,#8b5cf6,#ec4899,#ff4a3c)')+'"></div>'
+    +'<div class="grow"><div class="tt">'+esc(t('customColor'))+(gc?' <span style="color:'+col+'">'+hex.toUpperCase()+'</span>':'')+'</div><div class="ss">'+esc(sub)+'</div></div>'
+    +'<div class="tick"><svg class="i sm" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></svg></div></div>';
+}
+let _cp={h:200,s:.9,v:.9,hero:''};
+function hsv2rgb(h,s,v){const c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c;let r,g,b;
+  if(h<60)[r,g,b]=[c,x,0];else if(h<120)[r,g,b]=[x,c,0];else if(h<180)[r,g,b]=[0,c,x];
+  else if(h<240)[r,g,b]=[0,x,c];else if(h<300)[r,g,b]=[x,0,c];else[r,g,b]=[c,0,x];
+  return [Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)];
+}
+function rgb2hex(c){return '#'+c.map(x=>('0'+Math.round(x).toString(16)).slice(-2)).join('')}
+function hex2rgb(s){const m=/^#?([0-9a-f]{6})$/i.exec((s||'').trim());if(!m)return null;const n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255]}
+function rgb2hsv(r,g,b){r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
+  if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}
+  return [h,mx?d/mx:0,mx]}
+function cpaint(){
+  const c=hsv2rgb(_cp.h,_cp.s,_cp.v),hex=rgb2hex(c);
+  const sv=$('cpSv');sv.style.setProperty('--ch',_cp.h);
+  $('cpKnob').style.left=(_cp.s*100)+'%';$('cpKnob').style.top=((1-_cp.v)*100)+'%';
+  $('cpHKnob').style.left=(_cp.h/360*100)+'%';
+  $('cpKnob').style.background=hex;$('cpHKnob').style.background=hex;
+  const sw=$('cpSw');sw.style.background=hex;sw.style.color=hex;sw.style.boxShadow='0 0 14px -2px '+hex;
+  if(document.activeElement!==$('cpHex'))$('cpHex').value=hex.slice(1).toUpperCase();
+  // the palette swatch that IS the current colour gets a ring, so a picked colour is findable later
+  const hx=hex.toLowerCase();
+  document.querySelectorAll('#cpPal .pal').forEach(p=>p.classList.toggle('on',p.getAttribute('data-hx')===hx));
+  _cp.rgb=c;
+}
+function openGemPicker(hero){
+  _cp.hero=hero;
+  const cur=(S.active.gem_colors||{})[hero];
+  if(cur)_cp.h=rgb2hsv(cur[0],cur[1],cur[2]);else _cp={h:200,s:.85,v:.9,hero:hero};
+  $('cpTitle').textContent=t('pickColor');
+  $('cpOk').innerHTML=ic('i-apply','sm')+esc(t('applyColor'));
+  $('cpEye').title=t('pipette');
+  $('cpPal').innerHTML=GEM_PALETTE.map(row=>'<div class="prow">'+row.map(hx=>'<div class="pal" data-hx="'+hx+'" title="'+hx.toUpperCase()+'" style="background:'+hx+'"></div>').join('')+'</div>').join('');
+  $('cpick').classList.add('on');cpaint();
+}
+function closeGemPicker(){$('cpick').classList.remove('on')}
+function cpDrag(el,f){
+  let on=false;
+  const move=e=>{if(!on)return;const r=el.getBoundingClientRect();f(r,e)};
+  el.addEventListener('pointerdown',e=>{on=true;try{el.setPointerCapture(e.pointerId)}catch(_){}e.preventDefault();move(e)});
+  el.addEventListener('pointermove',move);
+  el.addEventListener('pointerup',()=>on=false);
+  el.addEventListener('pointercancel',()=>on=false);
+  el.addEventListener('lostpointercapture',()=>on=false);
+}
+cpDrag($('cpSv'),(r,e)=>{const x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;_cp.s=Math.max(0,Math.min(1,x));_cp.v=Math.max(0,Math.min(1,1-y));cpaint()});
+cpDrag($('cpHue'),(r,e)=>{const x=(e.clientX-r.left)/r.width;_cp.h=Math.max(0,Math.min(359.9,x*360));cpaint()});
+$('cpHex').addEventListener('input',()=>{const c=hex2rgb($('cpHex').value);if(c){const h=rgb2hsv(c[0],c[1],c[2]);_cp.h=h[0];_cp.s=h[1];_cp.v=h[2];cpaint()}});
+$('cpPal').addEventListener('click',e=>{const p=e.target.closest('.pal');if(!p)return;const c=hex2rgb(p.getAttribute('data-hx'));const h=rgb2hsv(c[0],c[1],c[2]);_cp.h=h[0];_cp.s=h[1];_cp.v=h[2];cpaint()});
+$('cpEye').addEventListener('click',async()=>{
+  try{const ED=window.EyeDropper||window.EyeDropper;if(!ED)throw 0;
+    const res=await new ED().open();const c=hex2rgb(res.sRGBHex);if(c){const h=rgb2hsv(c[0],c[1],c[2]);_cp.h=h[0];_cp.s=h[1];_cp.v=h[2];cpaint()}
+  }catch(err){toast(t('pipetteNA'),'err')}
+});
+$('cpOk').addEventListener('click',()=>{
+  const c=_cp.rgb||hsv2rgb(_cp.h,_cp.s,_cp.v);
+  cham.set_gem_color(_cp.hero,c.join(',')).then(ok=>{if(!ok)toast(t('noArcanaColor'),'err');else{toast(t('colorSet'));closeGemPicker();afterChange()}});
+});
+$('cpick').addEventListener('click',e=>{if(e.target===$('cpick'))closeGemPicker()});
+
 /* ================= home ================= */
 const stat=(icon,n,l,i,id)=>'<div class="stat" style="animation-delay:'+(i*60)+'ms">'+ic(icon)+'<div><div class="n"'+(id?' id="'+id+'"':'')+'>'+n+'</div><div class="l">'+esc(l)+'</div></div></div>';
 function countUp(el,to){const n=parseInt(to,10);if(isNaN(n)||n<2){el.textContent=to;return}const t0=performance.now(),d=650;(function f(now){const p=Math.min(1,(now-t0)/d),e=1-Math.pow(1-p,3);el.textContent=Math.round(n*e);if(p<1)raf(f)})(t0)}
 function renderHome(){
   modPill();
-  $('p-home').innerHTML='<div class="hero-banner"><div class="row" style="gap:14px;align-items:flex-start"><svg class="i" style="width:40px;height:40px;stroke-width:1.5"><use href="#i-logo"/></svg><div class="grow"><h1>'+esc(t('homeTitle'))+'</h1><p>'+esc(t('homeSub'))+'</p><div class="row"><button class="btn pri" data-act="gohero">'+ic('i-heroes','sm')+esc(t('browseHeroes'))+'</button><button class="btn" data-act="gocat">'+ic('i-extras','sm')+esc(t('openCatalog'))+'</button></div></div></div></div>'
+  $('p-home').innerHTML='<div class="hero-banner"><div class="row" style="gap:14px;align-items:flex-start"><svg class="i" style="width:40px;height:40px;stroke-width:1.5"><use href="#i-logo"/></svg><div class="grow"><h1>'+esc(t('homeTitle'))+'</h1><p>'+esc(t('homeSub'))+'</p><div class="news">'+ic('i-star','sm')+'<span>'+esc(t('homeNews'))+'</span></div><div class="row"><button class="btn pri" data-act="gohero">'+ic('i-heroes','sm')+esc(t('browseHeroes'))+'</button><button class="btn" data-act="gocat">'+ic('i-extras','sm')+esc(t('openCatalog'))+'</button></div></div></div></div>'
    +'<div class="stats">'+stat('i-heroes',S.heroes.length,t('statHeroes'),0,'statH')+stat('i-box',S.itemTotal||'-',t('statItems'),1,'statI')+stat('i-apply',totalSelected(),t('statSelected'),2,'statSel')+'</div>'
    +'<div class="row" style="margin:4px 0 8px"><h1 class="grow" style="font-size:14px">'+esc(t('featured'))+'</h1><button class="btn" data-act="shuffle">'+ic('i-undo','sm')+esc(t('shuffle'))+'</button></div><div class="fgrid" id="fgrid"></div>';
   ['statH','statI'].forEach(id=>{const e=$(id);if(e)countUp(e,e.textContent)});
   const draw=()=>{const g=$('fgrid');if(!g)return;
     g.innerHTML=S.featured.map((x,i)=>{S.reg[x.name]=x;const r=x.is_arcana?'ARCANA':(x.is_persona?'PERSONA':String(x.rarity||'').replace('rarity_','').toUpperCase());
-      return '<div class="fcard" style="--i:'+i+'" data-act="hero" data-n="'+esc(x.hero)+'"><span class="rar">'+esc(r)+'</span>'+ph('item',x)+'<div class="cap"><b>'+esc(nameOf(x))+'</b><span>'+esc(x.hero_name||'')+'</span></div></div>'}).join('')||'<div class="empty">-</div>';lazy(g)};
+      return '<div class="fcard" style="--i:'+i+';--fr:'+rc(x)+'" data-act="hero" data-n="'+esc(x.hero)+'"><span class="rar">'+esc(r)+'</span>'+ph('item',x)+'<div class="cap"><b>'+esc(nameOf(x))+'</b><span>'+esc(x.hero_name||'')+'</span></div></div>'}).join('')||'<div class="empty">-</div>';lazy(g)};
   if(S.featured.length)draw();else cham.get_featured().then(r=>{S.featured=J(r)||[];draw()});
 }
 
@@ -878,7 +1144,7 @@ function drawHeroGrid(){
     const c=heroCount(x.name);
     h+='<div class="hcard'+(c?' has':'')+'" style="--i:'+(i++)+'" data-act="hero" data-n="'+esc(x.name)+'">'+(c?'<span class="cnt">'+c+'</span>':'')+ph('hero',x)+'<div class="nm">'+esc(x.display_name)+'</div></div>';
   });
-  const g=$('hgrid');if(!g)return;g.innerHTML=h||'<div class="empty">'+esc(t('noItems'))+'</div>';lazy(g);
+  const g=$('hgrid');if(!g)return;settle(g);g.innerHTML=h||'<div class="empty">'+esc(t('noItems'))+'</div>';lazy(g);
   const hc=$('hcount');if(hc)hc.textContent=i+' / '+S.heroes.length;
 }
 function openHero(n){
@@ -888,8 +1154,8 @@ function openHero(n){
   rpcPage('hero',(S.heroes.filter(x=>x.name===n)[0]||{}).display_name||'');
   cham.get_hero_catalog(n).then(s=>{
     if(S.cur!==n)return;
-    S.catalog=J(s)||{slots:[],arcanas:[],personas:[],taunts:[],gems:[]};if(!S.catalog.gems)S.catalog.gems=[];
-    const c=S.catalog;S.group=c.slots.length?'cosmetics':(c.arcanas.length?'arcanas':(c.personas.length?'personas':(c.taunts.length?'taunts':(c.gems.length?'gems':'cosmetics'))));
+    S.catalog=J(s)||{slots:[],arcanas:[],personas:[],taunts:[],gems:[],kinetics:[]};if(!S.catalog.gems)S.catalog.gems=[];if(!S.catalog.kinetics)S.catalog.kinetics=[];
+    const c=S.catalog;const ng=c.gems.length+c.kinetics.length;S.group=c.slots.length?'cosmetics':(c.arcanas.length?'arcanas':(c.personas.length?'personas':(ng?'gems':'cosmetics')));
     S.rt++;renderHero({});
   });
 }
@@ -904,13 +1170,13 @@ function renderHero(o){
   let h='<div class="dhead"><button class="btn" data-act="back">'+ic('i-back','sm')+esc(t('heroes'))+'</button>'+ph('hero',hd)+'<div><h1>'+esc(hd.display_name)+'</h1><div class="meta"><span class="mods" id="modsBadge" style="'+(total?'':'display:none')+'">'+(total?esc(t('modsApplied',{n:total})):'')+'</span></div></div></div>';
   if(!c){$('p-heroes').innerHTML=h+'<div class="empty">'+esc(t('loading'))+'</div>';lazy($('p-heroes'));return}
   let nc=0;c.slots.forEach(g=>{nc+=g.items.length});
-  const groups=[['cosmetics','cosmetics',nc],['arcanas','arcana',c.arcanas.length],['personas','persona',c.personas.length],['taunts','taunts',c.taunts.length],['gems','gems',c.gems.length]].filter(g=>g[2]>0);
+  const ng=(c.gems||[]).length+(c.kinetics||[]).length;
+  const groups=[['cosmetics','cosmetics',nc],['arcanas','arcana',c.arcanas.length],['personas','persona',c.personas.length],['gems','gems',ng]].filter(g=>g[2]>0);
   if(!groups.length){$('p-heroes').innerHTML=h+'<div class="empty">'+esc(t('nothingHero'))+'</div>';return}
   if(!groups.some(g=>g[0]===S.group))S.group=groups[0][0];
   h+='<div class="seg" id="hseg">'+groups.map(g=>'<div class="s'+(S.group===g[0]?' on':'')+'" data-act="group" data-v="'+g[0]+'">'+esc(t(g[1]))+'<span class="n">'+g[2]+'</span></div>').join('')+'</div>';
   h+='<div class="tbar"><input class="search" id="hs" data-inp="hs" placeholder="'+esc(t('heroSearch'))+'" value="'+esc(S.hs)+'" style="min-width:210px">'+toolbar()+'</div>';
   if(S.group==='cosmetics')h+='<div class="chips" id="slotchips" style="margin:0 0 2px">'+slotChips()+'</div>';
-  if(S.group==='gems')h+='<div class="sub" style="margin:4px 0 0">'+esc(t('gemHint'))+'</div>';
   h+='<div id="hbody"></div>';
     const pg=$('p-heroes');pg.innerHTML=h;lazy(pg);drawHeroBody();raf(()=>syncGliders(pg,true));
 
@@ -928,7 +1194,21 @@ function drawHeroBody(){
   }else{
     const src=c[S.group]||[],list=prepare(src,S.hs);
     const cx=S.group==='gems'?'gem:'+S.cur:ctx;
-    if(list.length){any=true;body.insertAdjacentHTML('beforeend','<div class="igrid d-'+S.dens+'" id="gs0" style="margin-top:10px"></div>');fillGrid($('gs0'),list,cx)}
+    if(S.group==='gems'){
+      if(c.color_gem){
+        any=true;body.insertAdjacentHTML('beforeend',customColorCard());
+      }
+      if(list.length){
+        any=true;body.insertAdjacentHTML('beforeend','<div class="slothead" style="margin-top:'+(c.color_gem?'14px':'0')+'">'+esc(t('gemColorsHead'))+'</div><div class="igrid d-'+S.dens+'" id="gs0"></div>');
+        fillGrid($('gs0'),list,cx)
+      }
+      const ks=(c.kinetics||[]).map(k=>({name:k.name,display_name:k.display_name,is_kinetic:true,activities:k.activities,rarity:''}));
+      const klist=prepare(ks,S.hs);
+      if(klist.length){
+        any=true;body.insertAdjacentHTML('beforeend','<div class="slothead" style="margin-top:14px">'+esc(t('kinHeader'))+'</div><div class="sub" style="margin:-4px 0 8px">'+esc(t('kineticHint'))+'</div><div class="igrid d-'+S.dens+'" id="gkin"></div>');
+        fillGrid($('gkin'),klist,'kinetic:'+S.cur);
+      }
+    }else if(list.length){any=true;body.insertAdjacentHTML('beforeend','<div class="igrid d-'+S.dens+'" id="gs0"></div>');fillGrid($('gs0'),list,ctx)}
   }
   if(!any)body.innerHTML='<div class="empty">'+esc(t('noItems'))+'</div>';
 }
@@ -997,6 +1277,7 @@ function label(k){const p=k.split('::');
   if(p[0]==='hero')return p[1].replace('npc_dota_hero_','').replace(/_/g,' ')+' · '+(p[2]||'').replace(/_/g,' ');
   if(p[0]==='taunt')return p[1].replace('npc_dota_hero_','').replace(/_/g,' ')+' · '+t('taunt');
   if(p[0]==='gem')return p[1].replace('npc_dota_hero_','').replace(/_/g,' ')+' · '+t('gem');
+  if(p[0]==='kinetic')return p[1].replace('npc_dota_hero_','').replace(/_/g,' ')+' · '+t('kinetic2');
   return k.replace(/_/g,' ')}
 function renderQueue(){
   const a=S.active;let n=0,i=0;
@@ -1070,6 +1351,16 @@ function renderSettings(){
       const m=Object.keys(o.modifiers||{}).map(k=>k+' ×'+o.modifiers[k]).join(', ');
       rh+='<div class="rep"><b>'+esc(o.item)+'</b> <span class="mut">→ '+esc(String(o.key).replace(/npc_dota_hero_/,''))+'</span><br><span class="mut">'+esc(t('targets'))+' '+((o.targets||[]).length)+' · '+esc(m||t('noMods'))+(o.replaces_particles?' · '+o.replaces_particles+' '+esc(t('particleRepl')):'')+(o.hero_model?' · '+esc(t('heroModelTxt'))+' '+esc(String(o.hero_model).split('/').pop()):'')+'</span>'+(o.note?'<br><span class="nt">'+esc(o.note)+'</span>':'')+(o.error?'<br><span class="bad">'+esc(o.error)+'</span>':'')+'</div>';
     });
+    if(rep.cursors){
+      const cu=rep.cursors;
+      rh+='<div class="rep"><b>'+esc(t('cursorRepTitle'))+(cu.pack?' · '+esc(cu.pack):'')+'</b>';
+      if(cu.warning)rh+='<br><span class="bad">'+esc(t('cursorRepLive',{p:cu.live_pack||cu.pack||'?'}))+'</span>';
+      if(cu.error)rh+='<br><span class="bad">'+esc(cu.error)+'</span>';
+      if(cu.note)rh+='<br><span class="nt">'+esc(t('cursorRepSame'))+'</span>';
+      if(cu.files)rh+='<br><span class="nt">'+esc(t('cursorRepInstalled',{n:cu.files}))+'</span>';
+      if(cu.restored)rh+='<br><span class="nt">'+esc(t('cursorRepRestored',{n:cu.restored}))+'</span>';
+      rh+='</div>';
+    }
     if(rep.background){const bg=rep.background;rh+='<div class="rep"><b>'+esc(bg.replaced&&bg.replaced.length?t('bgReplaced',{n:bg.replaced.length}):t('bgNotReplaced'))+'</b>'+(bg.replaced&&bg.replaced.length?'<br><span class="mut">'+esc(bg.replaced.slice(0,5).join(' · '))+'</span>':'')+(bg.error?'<br><span class="bad">'+esc(bg.error)+'</span>':'')+'</div>'}
     const miss=rep.missing_references||{};let total=0;Object.keys(miss).forEach(k=>{total+=miss[k].length});
     if(total)rh+='<div class="rep"><span class="mut">'+esc(t('stale',{n:total}))+'</span></div>';
@@ -1082,12 +1373,13 @@ function renderSettings(){
       +fr('icField','icFieldD',sel3('icfield',c.icon_field||'inventory',[['inventory','icOwn'],['auto','icAuto'],['preview','icPreview']]))
       +fr('icSource','icSourceD',sel3('icsource',c.icon_source||'auto',[['auto','icSrcAuto'],['game','icSrcGame'],['cdn','icSrcCdn']]))
       +fr('icItemSrc','icItemSrcD',sel3('icitem',c.icon_item_source||'game',[['game','icGame'],['web','icWeb'],['auto','icBoth']]))
-      +fr('icCast','icCastD',sw('iccast',c.icon_fix_cast!==false))
-      +'<div class="frow"><div><div class="l">'+esc(t('icStats'))+'</div><div class="d" id="icst">'+(ist.from_vpk||0)+' / '+(ist.from_cdn||0)+' / '+(ist.from_disk||0)+' / '+(ist.missing||0)+'</div></div><button class="btn" data-act="icclear">'+esc(t('icClear'))+'</button></div></div>'
+      +fr('icCast','icCastD',sw('iccast',c.icon_fix_cast))
+      +'<div class="frow"><div><div class="l">'+esc(t('icStats'))+'</div><div class="d" id="icst">'+(ist.from_vpk||0)+' / '+(ist.from_web||0)+' / '+(ist.from_cdn||0)+' / '+(ist.from_disk||0)+' / '+(ist.missing||0)+'</div></div><button class="btn" data-act="icclear">'+esc(t('icClear'))+'</button></div></div>'
     +'<div class="panel"><h3>'+esc(t('game'))+'</h3><div class="frow"><div><div class="l">'+esc(t('dotaFolder'))+'</div><div class="d" id="dp">'+esc(c.dota_path||t('notSet'))+'</div></div><button class="btn" data-act="dpath">'+ic('i-folder','sm')+esc(t('browse'))+'</button></div>'
       +'<div class="frow"><div class="l">'+esc(t('launchParams'))+'</div><input class="search" id="lp" value="'+esc(c.launch_parameters||'')+'" data-inp="lp"></div></div>'
+    +'<div class="panel"><h3>'+esc(t('appearance'))+'</h3>'+fr('rarColors','rarColorsD',sel3('rarcolors',c.show_rarity_colors===true?'colors':'mono',[['mono','rarMono'],['colors','rarColorsOn']]))+'</div>'
     +'<div class="panel"><h3>'+esc(t('behaviour'))+'</h3>'
-      +fr('restoreExit','restoreExitD',sw('restore',c.auto_restore_on_exit!==false))+fr('packRes','packResD',sw('pack',c.pack_resources!==false))
+      +fr('restoreExit','restoreExitD',sw('restore',c.auto_restore_on_exit!==false))+fr('autoReapply','autoReapplyD',sw('reapply',c.auto_reapply!==false))+fr('packRes','packResD',sw('pack',c.pack_resources!==false))
       +fr('packMode','packModeD',sel3('packmode',c.pack_mode==='full'?'full':'minimal',[['minimal','Minimal'],['full','Full']]))
       +fr('sigTitle','sigD',sw('sig',c.patch_signatures!==false))
       +fr('swap','swapD',sel3('swap',c.particle_swap||'hero',[['hero','swapHero'],['all','swapAll'],['off','swapOff']]))
@@ -1146,6 +1438,11 @@ document.addEventListener('click',e=>{
   if(a==='style'){e.stopPropagation();pickStyle(n,parseInt(tt.getAttribute('data-s'),10),tt.getAttribute('data-ctx'));return}
   switch(a){
     case 'pick':pick(n,tt.getAttribute('data-ctx'));break;
+    case 'gemcolor':{
+      const gc=(S.active.gem_colors||{})[S.cur];
+      if(gc){cham.clear_gem_color(S.cur).then(()=>{toast(t('colorOff'));afterChange()})}
+      else openGemPicker(S.cur);
+    }break;
     case 'hero':openHero(n);break;
     case 'gohero':S.cur=null;go('heroes');break;
     case 'gocat':go('extras');break;
@@ -1223,13 +1520,14 @@ document.addEventListener('click',e=>{
     case 'sw':{
       tt.classList.toggle('on');const on=tt.classList.contains('on'),id=tt.getAttribute('data-id');
       if(id==='restore')cham.set_auto_restore(on);
+      else if(id==='reapply')cham.set_option('auto_reapply',on?'true':'false');
       else if(id==='pack')cham.save_hud_settings(1,1,on,true);
       else if(id==='hmodel')cham.set_option('patch_hero_model',on?'true':'false');
       else if(id==='sig')cham.set_option('patch_signatures',on?'true':'false');
       else if(id==='stock')cham.set_option('stock_models',on?'true':'false');
       else if(id==='rpc')cham.set_option('discord_rpc',on?'true':'false');
       else if(id==='upd')cham.set_option('check_updates',on?'true':'false');
-      else if(id==='iccast'){cham.set_option('icon_fix_cast',on?'true':'false');resetIcons()}
+      else if(id==='iccast')cham.set_option('icon_fix_cast',on?'true':'false');
     }break;
   }
 });
@@ -1242,6 +1540,7 @@ function onChoice(a,v){
   else if(a==='icfield'){cham.set_option('icon_field',v);resetIcons();S.catItems=[];S.catalog=null;S.featured=[];toast(t('icCleared'),'ok')}
   else if(a==='icsource'){cham.set_option('icon_source',v);resetIcons()}
   else if(a==='icitem'){cham.set_option('icon_item_source',v);resetIcons()}
+  else if(a==='rarcolors'){RARITY_COLORS_ON=(v==='colors');cham.set_option('show_rarity_colors',v==='colors'?'true':'false');S.catalog=null;S.catItems=[];S.featured=[];}
   else if(a==='uilang'){LANG=v;S.cfg.language=v;cham.set_option('language',LANG);setTimeout(()=>{buildNav();retitle();go('settings',{still:true})},220)}
 
 }
@@ -1292,12 +1591,10 @@ function modPill(){cham.get_status().then(s=>{const st=J(s)||{};const u=$('upd')
 /* ================= background particles ================= */
 (function(){
   const cv=$('particles'),cx=cv.getContext('2d'),P=[];let W=0,H=0;
-    const size=()=>{W=cv.width=cv.offsetWidth;H=cv.height=cv.offsetHeight;placeThumbs(document);moveNavPill(S.page,true);syncGliders(document,true)};size();window.addEventListener('resize',size);
-  for(let i=0;i<30;i++)P.push({x:Math.random(),y:Math.random(),r:Math.random()*1.4+.4,vx:(Math.random()-.5)*.00012,vy:-Math.random()*.00022-.00005,a:Math.random()*.25+.05});
-  (function tick(){
-    if(!document.hidden&&S.ready){cx.clearRect(0,0,W,H);P.forEach(p=>{p.x+=p.vx;p.y+=p.vy;if(p.y<-.02){p.y=1.02;p.x=Math.random()}cx.beginPath();cx.arc(p.x*W,p.y*H,p.r,0,6.283);cx.fillStyle='rgba(255,255,255,'+p.a+')';cx.fill()})}
-    raf(tick);
-  })();
+  for(let i=0;i<34;i++)P.push({x:Math.random(),y:Math.random(),r:Math.random()*1.3+.4,a:Math.random()*.2+.05});
+  function paint(){cx.clearRect(0,0,W,H);P.forEach(p=>{cx.beginPath();cx.arc(p.x*W,p.y*H,p.r,0,6.283);cx.fillStyle='rgba(255,255,255,'+p.a+')';cx.fill()})}
+  const size=()=>{W=cv.width=cv.offsetWidth;H=cv.height=cv.offsetHeight;paint();placeThumbs(document);moveNavPill(S.page,true);syncGliders(document,true)};
+  size();window.addEventListener('resize',size);
 })();
 
 /* ================= loading screen ================= */
@@ -1332,7 +1629,7 @@ function loadFinish(ok){
 function onReady(){
   if(S.ready)return;S.ready=true;
   cham.get_config().then(cs=>{
-    const c=J(cs)||{};if(c.language==='ru'||c.language==='en')LANG=c.language;S.cfg=c;S.dens=c.ui_density||'m';
+    const c=J(cs)||{};if(c.language==='ru'||c.language==='en')LANG=c.language;S.cfg=c;S.dens=c.ui_density||'m';RARITY_COLORS_ON=(c.show_rarity_colors===true);
     buildNav();retitle();$('ptxt').textContent=t('ready');
     return cham.get_heroes();
   }).then(s=>{S.heroes=J(s)||[];refresh(()=>{go('home');modPill();loadFinish(true)})});
@@ -1345,14 +1642,14 @@ new QWebChannel(qt.webChannelTransport,ch=>{
     else if(/^(Done|Selected|Settings saved|Restored|Launching|Style)/.test(m))toast(m,'ok');
     if(!S.ready)loadStatus(m);
   });
-  cham.applyResult.connect(ok=>{if(ok)cham.star_check().then(show=>{if(show){const b=$('starbar');b.querySelector('.stx').textContent=t('starText');b.querySelector('[data-act=staropen]').textContent=t('starOpen');b.querySelector('[data-act=starlater]').textContent=t('starLater');b.querySelector('[data-act=starnever]').textContent=t('starNever');b.classList.add('on')}});rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok);toast(ok?t('applied'):t('applyFail'),ok?'ok':'err');modPill();if(S.page==='settings')renderSettings()});
+  cham.applyResult.connect(ok=>{if(ok)cham.star_check().then(show=>{if(show)$('starbar').classList.add('on')});rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok);toast(ok?t('applied'):t('applyFail'),ok?'ok':'err');modPill();if(S.page==='settings')renderSettings()});
   cham.dbLoaded.connect(ok=>{if(ok){L.target=Math.max(L.target,96);setTimeout(onReady,180)}else{loadFinish(false)}});
   cham.iconReady.connect(onIconReady);
   cham.updateChecked.connect(r=>{const d=J(r)||{};if(d.available){const n=$('newv');n.textContent=t('newVersion',{v:d.latest});n.setAttribute('data-url',d.url);n.style.opacity='1';n.style.pointerEvents='auto';n.style.transform='translate(-50%,0)'}});
   cham.check_update();
   cham.progressChanged.connect(onProgress);
-  $('ver').textContent='v15.6';
-  (function poll(){cham.get_status().then(s=>{const st=J(s)||{};if(st.status==='ready')onReady();else setTimeout(poll,500)})})();
+  $('ver').textContent='v16.0.1';
+  (function poll(){cham.get_status().then(s=>{const st=J(s)||{};if(st.version)$('ver').textContent='v'+st.version;if(st.status==='ready')onReady();else setTimeout(poll,500)})})();
 });
 </script>
 </body>

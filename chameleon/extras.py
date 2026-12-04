@@ -120,7 +120,18 @@ class BackgroundVPKBuilder:
 
     @staticmethod
     def ffmpeg_path() -> str:
-        return shutil.which("ffmpeg") or ""
+        """ffmpeg from PATH, from beside the app, or from the game's own bin folder."""
+        found = shutil.which("ffmpeg")
+        if found:
+            return found
+        try:
+            import sys
+            beside = Path(sys.argv[0]).resolve().parent / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+            if beside.exists():
+                return str(beside)
+        except Exception:
+            pass
+        return ""
 
     def is_image(self, f: Path) -> bool:
         return f.suffix.lower() in self.IMAGE_EXTS
@@ -190,16 +201,73 @@ class BackgroundVPKBuilder:
         self.last_error = "The video stays above 14 MB even after compression - use a shorter one."
         return None
 
-    def _add_menu(self, builder: 'VPKBuilder', video: bytes, blur: int = 0, dim: int = 10) -> int:
+    def _convert_image(self, src: Path) -> Optional[Path]:
+        """A picture ready for the menu as a PNG (no ffmpeg needed): at most 1920 wide, cropped to
+        16:9 so preserve-aspect fills the screen without bars."""
+        try:
+            from PySide6.QtGui import QImage
+            from PySide6.QtCore import Qt
+        except Exception:
+            try:
+                from PyQt5.QtGui import QImage
+                from PyQt5.QtCore import Qt
+            except Exception:
+                self.last_error = "the picture could not be read (Qt is missing)"
+                return None
+        img = QImage(str(src))
+        if img.isNull():
+            self.last_error = "this picture cannot be read"
+            return None
+        w, h = img.width(), img.height()
+        if not w or not h:
+            self.last_error = "this picture is empty"
+            return None
+        # crop to 16:9 (center), then scale down to 1920
+        want = 16 / 9
+        if w / h > want:
+            cw = int(h * want)
+            img = img.copy((w - cw) // 2, 0, cw, h)
+        else:
+            ch = int(w / want)
+            img = img.copy(0, (h - ch) // 2, w, ch)
+        if img.width() > 1920:
+            img = img.scaled(1920, 1080, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        out = self.cache / "converted" / (hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:16] + ".png")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if not img.save(str(out), "PNG"):
+            self.last_error = "the picture could not be saved"
+            return None
+        return out
+
+    def _add_menu(self, builder: 'VPKBuilder', media: bytes, blur: int = 0, dim: int = 10, image: bool = False) -> int:
         from . import panorama as pa
-        for path, data in pa.menu_files(blur, dim).items():
+        # the d2mm way: patch the game's own three layouts (follows game updates by itself).
+        # There is NO recorded-template fallback any more: a layout without its LaCo tree is the
+        # empty background the game ignored before, which is why the menu kept the last game.
+        def read(path):
+            for r in self.vpk_readers:
+                if path in r.files:
+                    return r.extract_to_bytes(path)
+            return None
+        try:
+            # blur is pixels (0-30, clamped to d2mm's 20), dim is a percent (0-90)
+            files = pa.background_files(read, float(blur), dim / 100.0, image=image)
+            self.last_error = ""
+        except Exception as ex:
+            self.last_error = f"the game's own layouts could not be patched: {ex}"
+            log.warning("background: %s", self.last_error)
+            return 0
+        for path, data in files.items():
             builder.add_data(data, path)
             self.last_replaced.append(path)
-        builder.add_data(video, pa.MENU_VIDEO)
-        self.last_replaced.append(pa.MENU_VIDEO)
+        target = pa.MENU_IMAGE if image else pa.MENU_VIDEO
+        builder.add_data(media, target)
+        self.last_replaced.append(target)
         return len(self.last_replaced)
 
-    def _read_video(self, progress=None) -> Optional[bytes]:
+    def _read_media(self, progress=None) -> Optional[Tuple[bytes, bool]]:
+        """(bytes, is_image) of the menu background, ready for Panorama."""
         f = Path(self.background_path)
         if not f.exists():
             self.last_error = f"Background file not found: {f}"
@@ -210,15 +278,18 @@ class BackgroundVPKBuilder:
         if f.stat().st_size > self.MAX_BYTES * 3:
             self.last_error = "Background video is larger than 600 MB."
             return None
+        image = self.is_image(f)
+        if image:
+            # a picture never needs ffmpeg: Qt reads it and the menu shows it as an Image panel
+            conv = self._convert_image(f)
+            if conv is None:
+                return None
+            return conv.read_bytes(), True
         conv = self.convert(f, progress)
         if conv is not None:
             f = conv
         else:
             if self.last_error:
-                return None
-            if self.is_image(f):
-                self.last_error = ("A picture is turned into a looping clip with ffmpeg, which is not installed. "
-                                   "Install ffmpeg (https://ffmpeg.org) or choose a VP9 .webm.")
                 return None
             # no ffmpeg: only a VP9 WebM can be trusted as-is
             head = f.read_bytes()[:262144]
@@ -234,17 +305,20 @@ class BackgroundVPKBuilder:
         if f.stat().st_size > self.MAX_OUT:
             self.last_error = "The video is bigger than 14 MB: Dota shows a black menu for such files. Install ffmpeg (it shrinks the video itself) or use a smaller file."
             return None
-        return f.read_bytes()
+        return f.read_bytes(), False
 
     def add_to(self, builder: 'VPKBuilder', progress=None, blur: int = 0, dim: int = 10) -> int:
-        """Menu background: your clip behind the main menu (blur / dim), written the way the d2mm menu mod does it."""
+        """Menu background: your clip or picture behind the main menu (blur / dim), written the way
+        d2mm's menu mod does it. When it fails, last_error says why (shown after Apply)."""
         self.last_replaced = []
+        self.last_error = ""
         if not self.background_path:
             return 0
-        data = self._read_video(progress)
-        if data is None:
+        media = self._read_media(progress)
+        if media is None:
             return 0
-        return self._add_menu(builder, data, blur, dim)
+        data, image = media
+        return self._add_menu(builder, data, blur, dim, image)
 
 
 # ==============================================================================

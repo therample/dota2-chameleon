@@ -1,5 +1,131 @@
 # Changelog
 
+## 16.0.3
+
+The green and dark-yellow stragglers: the last icons the previous detectors misjudged.
+
+### Fixed
+- **Icons that came out green or dark yellow.** Both are the same bug - a YCoCg texture decoded
+  without its conversion undone (the raw channels read olive/dark-yellow, or outright green when
+  the original artwork is green-heavy). The pixel-level detector was rebuilt around three
+  signatures a real YCoCg texture cannot hide: the scale byte in the blue channel (a multiple of
+  8, or 5-to-8-bit replicated once DXT's RGB565 rounding has been over it - the old test only
+  accepted multiples of 8 and lost every scale above 4), the brightness picture in alpha, and a
+  round trip that must come back a real in-range picture - glow and gradient artwork that wears
+  the first two signatures fails the third, so a real icon is never converted by mistake.
+  Measured on 61 real YCoCg textures and 3769 real game icons: 60/61 caught (the last one by its
+  edit info), zero icons converted wrongly.
+- The metadata look also accepts the algorithm name as raw bytes anywhere in the file, so an edit
+  info stored the newer RED2/KV3 way - whose structure is not walkable - still gets caught when
+  its string heap survived; and the pixel look now backs the metadata up for RGBA8888, BGRA8888
+  and BC7 textures too, the way ValveResourceFormat undoes the conversion for every format.
+- Icon cache bumped again (v9): pictures decoded by 16.0.2 are not reused.
+
+## 16.0.2
+
+One more release for the pictures: the icons that were still coming out yellow.
+
+### Fixed
+- **Yellow icons are pictures now.** A YCoCg texture that the previous fix did not recognise - because its
+  edit info names the conversion with other words around the algorithm's name, or sits after the pixels, or
+  is broken outright - still decoded without the conversion being undone, which is exactly the olive/yellow
+  garbage look. The conversion is now found three ways: the edit info's SpecialDependencies are parsed the
+  way ValveResourceFormat reads them (any spelling, anywhere in the file); the algorithm's name is searched
+  as bytes when the edit info is too broken to walk; and as the last resort the pixels themselves are
+  examined - blue holding only the scale byte (a handful of values, all multiples of 8, all dim), alpha
+  holding the brightness, red/green pivoting around 128. Measured against the game's own icons and against
+  gold, courier, ward and glow artwork: the signature never fires on a real picture.
+- The YCoCg undo also runs for RGBA8888 / BGRA8888 / BC7 textures that name the conversion, not only DXT5
+  (ValveResourceFormat applies it whatever the format), and BC7 pictures now take the same display-rect
+  crop every other format takes.
+- The item picture cache from 16.0.1 is not reused (the detection is not the same), so a yellow picture
+  cannot survive the update.
+
+## 16.0.1
+
+A bug-fix release for the three things that were still wrong with the pictures and the window.
+
+### Fixed
+- **Catalog icons no longer come out grey.** The YCoCg undo read the red and blue channels of a decoded
+  texture in each other's place, so every DXT5 icon the compiler had colour-converted (announcer packs, effects,
+  many couriers and wards) lost its colour and showed as a washed-out grey version of itself. The channels now
+  follow ValveResourceFormat's layout (Co in red, Cg in green, the scale in blue, the brightness in alpha), and the
+  conversion is only applied when the file's own compiler steps name "Image YCoCg Conversion" - matched whole, not
+  by a fragment.
+- **Packed (LZ4/zstd) textures decode again.** The compressed mip sizes live in extra data type 4
+  (COMPRESSED_MIP_SIZE); the code read type 3, which is METADATA - so a packed texture's sizes were never found
+  (its compressed bytes were read as pixels: noise) and a texture with METADATA could break the header parse
+  outright (no icon at all). The sizes are now indexed by mip level the way the format defines, zstd-packed mips
+  are decompressed too, and mip 0 is found by walking the mip chain instead of guessing from the end of the file.
+- **Web icons load instead of feeling dead.** The market's old JSON search endpoint is gone (404 to everything),
+  so the first ask of every item was a wasted second; the plan now starts at the item's own listing page. The
+  pause between asks is 700 ms for the market's rate-limited pages and 120 ms for the picture CDN (which has no
+  such limit) - a grid of icons fills several times faster. Hero portraits in *Steam only* mode now fall back to
+  the game's own files when the CDN cannot be reached, instead of showing nothing.
+- **The window no longer flickers or shows garbage.** The transparent web page over a translucent frameless
+  window is the classic QtWebEngine artefact: on many Windows drivers the page's alpha channel comes back with
+  junk, and random blocks flash or show whatever is behind the window. The window and the page are now opaque
+  (the same near-black tone), which also calms resizing. The build-progress bar no longer animates while it is
+  hidden, and the hero banner's moving sheen and the titlebar's pulsing logo are gone (they never stopped
+  repainting).
+- The item picture cache from an earlier version is not reused after these changes (the decoder is not the same),
+  so grey or noisy pictures cannot survive the update.
+
+## 16.0.0
+
+Everything since 15.6 in one release: gem colours and kinetics, real announcer and cursor replacement, a menu background that follows
+the game, a binary-KV3 layer, a much more reliable picture lookup - and a polished, faster, calmer interface.
+
+### New
+- **Prismatic colours of your own choosing.** Every hero whose arcana is gem-coloured (Terrorblade, Techies ...) gets a colour palette
+  (five rows of six, one family per row). The colour is baked into the hero's files and reaches the arcana AND every gem-coloured
+  cosmetic of the hero, also on the default set, not only on a bought arcana.
+- **Kinetic gems, read the way the game keeps them.** The registry in `items_game.txt` tells which hero has which kinetic; applying one is
+  a pure file swap (the hero's own model with the modifier taken off). A hero keeps its kinetics, and a socket gem the registry knows routes the same way.
+- **Announcers and mega-kills really change the voice.** The pack's sound is written the way the working mods do it, found in the voice packs the game ships.
+- **Cursors are replaced for real**: loose files in the engine's own format; a pack that Dota itself keeps equipped is detected and said out loud;
+  a pack missing from the game folder is read from the game's own VPKs.
+- **Menu background that follows the game.** The layouts are read and written through a binary-KV3 layer (`kv3bin.py`, `soundevents.py`,
+  `prismatic.py`), so a Dota update no longer breaks it. A picture works as a background even without ffmpeg (Qt crops it to 16:9, 1080p);
+  blur and darkening sliders.
+- **Personas that are a set of items**, not one big item: the other parts of the set that belong to the hero go on together with the persona selector and leave with it; your own pick of a slot always wins.
+- **Your picks survive a restart**, and a Dota update that wipes the registration repairs itself.
+- **Monochrome rarity by default**; the real Dota 2 rarity colours are one switch away (Settings).
+- `python -m chameleon.diagnose "<Dota folder>" --icons`: where pictures are found for your game and which items have none (a developer tool; no button in Settings).
+- **A GitHub-star card** (badge, title, one main button, two quiet ones) after the 2nd successful build and then every 4th; "Don't ask again" silences it for good.
+
+### Faster
+- **Start with a saved database is about 35 % faster** (3.9 s -> 2.4 s on a 20 000-item test game): the slot map and the gem registry are saved with
+  the database instead of re-parsing the 9 MB `items_game` every start. A first read is about 35 % faster too (7.2 s -> 4.6 s): the cache is written with
+  the C JSON encoder, and atomically, so a half-written file can never be read.
+- Icons are no longer re-encoded on every request (the scaled picture is kept), and hero pages ask the catalog once per item, not once per slot.
+
+### Interface
+- **Calmer, steadier window.** Nothing animates forever any more: the starry background is painted once (a canvas that redraws every frame kept the whole window
+  repainting), the empty-tile shimmer and the logo/banner loops are gone, tiles no longer get a compositor layer each, and only the first cards of a grid animate in.
+  The page change stays the familiar one (the old page slides out, the new one in, by the distance between the tabs). Icon and build threads give the window thread
+  the CPU between steps, so scrolling and the progress card stay smooth.
+- The style buttons of a card stay inside the card; the S / M / L size switch changes at once and every toolbar follows it; the Gems tab has no explanatory paragraph.
+- **Even spacing** on one scale, depth on panels and buttons, soft blur on things that float over the content, focus rings for the keyboard, calmer scrollbars.
+- **Clearer wording** in Russian and English: the long hints say what a setting does; texts of removed features are gone. The Home page keeps its description.
+- The progress card no longer freezes while a build runs: the build lets the window thread run after every step.
+
+### Pictures
+- **Heroes from the Steam CDN, items from the game files** are the defaults. **Web icons come from sources that answer**: the Steam Market JSON search first (only an exact name is trusted; "too many requests" makes Chameleon wait instead
+  of marking the item missing; a refusing endpoint is skipped after three tries), then the listing page, the search page and Liquipedia. The item's English name is used.
+  Pictures are asked in the clean size first (colours and transparency as they are; the washed-out grey look came from the filled size) and a 1-pixel or empty answer is never stored.
+- **Game icons**: grey icons are pictures again (embedded PNG on NUL padding, LZ4 with several mips, DXT5 with yellow tones, any compiler layout); an item that points
+  at a renamed folder is found under its other spellings or by its unique file name (never by a guess between two). Missing icons fall back to the web.
+- Tinted hero pictures are caught for embedded PNG and plain `.png` files too.
+- Heroic statues and kill effects are no longer catalog tabs (kill-streak effects stay in *Effects*).
+
+### Fixed
+- Terrorblade and Techies cosmetics take the gem colour (an item's own files are packed after the colour walk, so the shipped orange no longer wins).
+- Gems for Terrorblade / Techies are offered; random taunt gems are gone; taunts are out of the "Featured" picks.
+- `#base "heroes/..."` includes in hero files (arcana / persona models) are read at the top level; a legal empty localisation value no longer stops the parser.
+- The prismatic bake works again (the zstd bug), the cursor report no longer crashes a build, the menu background no longer dies with "kv3: a lane ran out".
+- Music preview: packs swap the default sound events; previews use the pack's own sounds.
+
 ## 15.6
 
 ### Changed

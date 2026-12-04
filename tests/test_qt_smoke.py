@@ -136,6 +136,25 @@ class QtSmoke(unittest.TestCase):
         self.assertEqual({s for _, s in got}, {"scan", "build", "resources", "extras", "write", "register"})
         self.bridge.restore_all()
 
+    def test_hero_icon_cdn_mode_falls_back_to_game_files(self):
+        # "Steam only" used to mean "nothing at all" when the CDN was unreachable; now the
+        # game's own files answer when the CDN has nothing
+        from chameleon import icons as icons_mod
+        got = {}
+        self.bridge.iconReady.connect(lambda k, b: got.__setitem__(k, b))
+        self.IconManager.set_vpk_readers(self.db.vpk_readers)
+        old_cdn = icons_mod.HERO_CDN
+        icons_mod.HERO_CDN = ["http://127.0.0.1:9/heroes/{short}.png"]      # nothing listens there: refused at once
+        try:
+            self.IconManager.configure("cdn", False, "game")
+            self.bridge.get_hero_icon(self.tp.HERO, 64)
+            self.assertTrue(self._wait(lambda: "hero_sparrow" in got, ms=10000),
+                            "the game's own file answers when the CDN cannot be reached")
+            self.assertGreater(len(got["hero_sparrow"]), 50)
+        finally:
+            icons_mod.HERO_CDN = old_cdn
+            self.IconManager.configure("auto", False, "game")
+
     def test_build_report_available_after_apply(self):
         H = self.tp.HERO
         self.bridge.apply_skin("heroes", H, "arcana_weapon", "")

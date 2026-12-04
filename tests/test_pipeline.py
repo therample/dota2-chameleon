@@ -226,6 +226,123 @@ def fake_compiled(*refs):
     return b"\x00\x01VRF" + b"".join(b"\x00" + r.encode() + b"\x00" for r in refs)
 
 
+
+
+def menu_layout_files():
+    """The three dashboard layouts as compiled vxml_c with real LaCo trees (binary KV3 panels),
+    shaped like the game's own: the manager, and the last-match background with its scene panel."""
+    from chameleon.kv3bin import KV3Block, Node, kv3_write
+
+    def s(v):
+        n = Node("string", 6); n.s = v; return n
+
+    def o(m):
+        n = Node("object", 9); n.members = list(m); return n
+
+    def arr(items):
+        n = Node("array", 8); n.items = list(items); return n
+
+    def attr(name, value):
+        return o([("eType", s("PANEL_ATTRIBUTE")), ("name", s(name)),
+                  ("child", o([("eType", s("PANEL_ATTRIBUTE_VALUE")), ("name", s(value))]))])
+
+    def panel(name, attrs=None, children=None):
+        m = [("eType", s("PANEL")), ("name", s(name))]
+        kids = list(attrs or []) + list(children or [])
+        if len(kids) == 1:
+            m.append(("child", kids[0]))
+        elif kids:
+            m.append(("vecChildren", arr(kids)))
+        m.append(("sourceLineColumn", s("x:1")))
+        return o(m)
+
+    def synth(root):
+        kv = KV3Block(version=4, fmt=bytes.fromhex("3902c94b8a3341c59977a76d3a32aa0d"), buffers=[], strings=[],
+                      root=root, blobs=[], head=b"", method=0, fields={}, blob_part=b"", tail=b"", inline=[], originals=[])
+        data = kv3_write(kv)
+        import struct as _s
+        blocks = [(b"REDI", b"\x00" * 32), (b"LaCo", data)]
+        out = bytearray(16 + 12 * len(blocks))
+        pos = len(out)
+        entries = []
+        for name, bd in blocks:
+            pos = (pos + 15) & ~15
+            entries.append((name, pos, len(bd)))
+            out += b"\x00" * (pos - len(out))
+            out += bd
+            pos = len(out)
+        _s.pack_into("<I", out, 0, len(out))
+        _s.pack_into("<II", out, 8, 8, len(blocks))
+        for i, (name, off, ln) in enumerate(entries):
+            e = 16 + 12 * i
+            out[e:e + 4] = name
+            _s.pack_into("<II", out, e + 4, off - (e + 4), ln)
+        return bytes(out)
+
+    last_match = panel("DOTADashboardBackgroundLastMatch", children=[
+        panel("DOTAScenePanel", [attr("id", "BackgroundScene")]),
+        panel("Panel", [attr("id", "DetailsContainer")]),
+        panel("Panel", [attr("id", "BGVignette")]),
+    ])
+    manager = panel("DOTADashboardBackgroundManager", children=[panel("SomeChild")])
+    dashboard = panel("Panel", children=[manager, panel("SomethingElse")])
+    return {
+        "panorama/layout/dashboard.vxml_c": synth(dashboard),
+        "panorama/layout/dashboard_background_manager.vxml_c": synth(manager),
+        "panorama/layout/dashboard_background_last_match.vxml_c": synth(last_match),
+    }
+
+
+def vsndevts(events):
+    """A compiled sound-event script ({event: [files]}) as the game's VPKs carry it:
+    a resource container whose DATA block is binary KV3."""
+    import struct as _s
+    from chameleon.kv3bin import Node, kv3_write
+
+    def s(v):
+        n = Node("string", 6); n.s = v; return n
+
+    def arr(items):
+        n = Node("array", 8); n.items = items; return n
+
+    def obj(members):
+        n = Node("object", 9); n.members = members; return n
+
+    root = Node("object", 9)
+    for name, files in events.items():
+        ev = obj([("type", s("dota_update_vo_switch")),
+                  ("vsnd_files", arr([s(f) for f in files])),
+                  ("volume", s("1.000000")), ("pitch", s("1.000000")), ("soundentry_version", s("0")),
+                  ("operator_stacks", obj([("update_stack", obj([("import_stack", s("update_announcer_stacks")),
+                                                                 ("xform_volume", obj([("volume", s("1.000000"))]))]))]))])
+        root.members.append((name, ev))
+
+    kv3 = kv3_write(_FakeBlock(root))
+    blocks = [(b"RED2", b"\x00" * 16), (b"DATA", kv3)]
+    out = bytearray(16 + 12 * len(blocks))
+    pos = len(out)
+    entries = []
+    for name, b in blocks:
+        pos = (pos + 15) & ~15
+        entries.append((name, pos, len(b)))
+        out += b"\x00" * (pos - len(out))
+        out += b
+        pos = len(out)
+    _s.pack_into("<I", out, 0, len(out))
+    _s.pack_into("<II", out, 8, 8, len(blocks))
+    for i, (name, off, ln) in enumerate(entries):
+        e = 16 + 12 * i
+        out[e:e + 4] = name
+        _s.pack_into("<II", out, e + 4, off - (e + 4), ln)
+    return bytes(out)
+
+
+class _FakeBlock:
+    def __init__(self, root):
+        self.root = root
+        self.version = 4
+        self.format = bytes.fromhex("3902c94b8a3341c59977a76d3a32aa0d")
+
 GAME_FILES = {
     "scripts/items/items_game.txt": ITEMS_GAME.encode(),
     "scripts/npc/npc_heroes.txt": HEROES.encode(),
@@ -292,6 +409,27 @@ def build_fake_dota(root: Path) -> Path:
         b"\r\nbin\\win64\\dota2.exe~SHA1:" + b"C" * 40 + b";CRC:" + b"D" * 8 + b"\r\nDIGEST:" + b"E" * 40 + b"\r\n")
     (gd / "cfg").mkdir()
     (gd / "cfg" / "autoexec.cfg").write_text("// my own config\nbind f5 \"say hi\"\n", encoding="utf-8")
+    # the game's cursors are LOOSE files (no compiler, no pak): stock ones plus one pack folder
+    import struct as _st
+
+    def _bmp(r, g, b, a=255):
+        px = _st.pack("<BBBB", b, g, r, a) * 32
+        row = px
+        body = b"".join(row for _ in range(32))
+        head = b"BM" + _st.pack("<IHHI", 54 + len(body), 0, 0, 54)
+        head += _st.pack("<Iiihhiiiiii", 40, 32, 32, 1, 32, 0, len(body), 2835, 2835, 0, 0)
+        return head + body
+
+    cur = gd / "resource" / "cursor"
+    (cur / "workshop" / "hydra").mkdir(parents=True)
+    (cur / "cursor_default.ani").write_bytes(b"STOCK_ANI" * 40)
+    (cur / "cursor_default.bmp").write_bytes(_bmp(10, 10, 10))
+    for i, size in enumerate((32, 48, 72, 96)):
+        (cur / f"cursor_default_vsz{i}.bmp").write_bytes(_bmp(20, 20, 20))
+    (cur / "cursor.res").write_text(
+        '"resource/cursor/cursor.res"\n{\n\t"cursor_default"\n\t{\n\t\t"hotx"\t\t"0"\n\t\t"hoty"\t\t"0"\n\t}\n}\n',
+        encoding="utf-8")
+    (cur / "workshop" / "hydra" / "cursor_default.bmp").write_bytes(_bmp(200, 40, 30))
     return game
 
 
@@ -686,6 +824,22 @@ class CategoryTest(unittest.TestCase):
         self.assertIn("Midnight_Hud", str(it["587"]))                 # the chosen item's data, default identity kept
         self.assertEqual(it["587"]["name"], "Default Hud Skin")
         self.assertTrue(all("error" not in r for r in a.last_report["overrides"]), a.last_report)
+        # the pack is also installed as loose files over the game's own cursor folder, and the
+        # originals are kept: this is the only mechanism the engine actually reads (cursors.py)
+        cur = self.game / "game" / "dota" / "resource" / "cursor"
+        self.assertEqual(a.cursor_pack, "workshop/hydra")
+        self.assertEqual(a.last_report["cursors"]["pack"], "workshop/hydra")
+        self.assertGreater(a.last_report["cursors"]["files"], 0)
+        self.assertEqual((cur / "cursor_default.ani").read_bytes()[:4], b"RIFF")   # a real .ani was built
+        self.assertEqual((cur / "cursor_default.bmp").read_bytes()[54:58], bytes((30, 40, 200, 255)))  # the pack's colour
+        self.assertEqual((cur / "cursor_default_vsz3.bmp").read_bytes()[54:58], bytes((30, 40, 200, 255)))
+        backup = Path(a.cursors.backup_dir) / "cursor_default.ani"
+        self.assertEqual(backup.read_bytes(), b"STOCK_ANI" * 40)                   # the stock file, kept once
+        # taking the pack off puts every stock file back
+        a.active_overrides.pop("cat::cursors::cursor_pack")
+        self.assertTrue(a.commit())
+        self.assertEqual((cur / "cursor_default.ani").read_bytes(), b"STOCK_ANI" * 40)
+        self.assertEqual((cur / "cursor_default.bmp").read_bytes()[54:58], bytes((10, 10, 10, 255)))
 
     def test_announcer_and_megakills_found_even_with_unusual_default_names(self):
         a = self.ap()
@@ -939,13 +1093,14 @@ class V15Test(unittest.TestCase):
         self.assertEqual(c["teleport_effects"], ["tele_fx_a"])        # prefab misc, slot teleport_effect
         self.assertEqual(c["blink_effects"], ["blink_fx_a"])
         self.assertNotIn("kill_effects", c)
-        self.assertNotIn("statues", c)                                 # heroic statues were removed
+        self.assertNotIn("statues", c)
         self.assertEqual(sorted(c["gems"]), ["ethereal_gem", "prismatic_red", "unrelated_gem", "victory_gem_stats"])
         self.assertIn("epic_pack_x", c["music"])                      # recognised by the music event in its sound modifier
         self.assertNotIn("music_treasure", c["music"])                # a treasure chest / bundle is not a music pack
         self.assertNotIn("music_bundle_x", c["music"])
         groups = {g: cats for g, cats in self.db.CATEGORY_GROUPS}
         self.assertEqual(groups["effects"], ["head_effects", "teleport_effects", "blink_effects", "death_effects", "streak", "multikill_banners"])
+        self.assertNotIn("statues", groups["units"])
         self.assertNotIn("kills", groups)
         self.assertNotIn("fonts", groups["interface"])
 
@@ -964,8 +1119,10 @@ class V15Test(unittest.TestCase):
         self.assertTrue(a.apply_gem(HERO, "ethereal_gem"))             # one gem per hero: replaces the previous choice
         self.assertEqual([k for k in a.active_overrides if k.startswith("gem::")], ["gem::%s::socket" % HERO])
         self.assertTrue(a.apply_gem(HERO, "prismatic_red"))
+        # the gem sockets into the arcana: it is equipped even when the hero had nothing chosen
+        self.assertIn("arcana_weapon", a.active_overrides.values())
         self.assertTrue(a.commit())
-        rep = a.last_report["overrides"][0]
+        rep = [r for r in a.last_report["overrides"] if r["key"].startswith("gem::")][0]
         self.assertNotIn("error", rep, rep)
         self.assertIn("prismatic", rep["note"])
         carrier = [v for v in self.items(a).values() if isinstance(v, dict) and "prismatic_red" in str(v)]
@@ -1242,7 +1399,7 @@ class V154Test(unittest.TestCase):
         from chameleon.common import clean_config, DEFAULT_CONFIG
         cfg = clean_config({"hud_scale": 1.2, "custom_fonts": ["a"], "item_language": "russian", "language": "ru", "applied_sig": "x", "favorites": ["a"]})
         self.assertEqual(cfg, {"language": "ru", "applied_sig": "x", "favorites": ["a"]})
-        for old in ("hud_scale", "minimap_scale", "show_rarity_colors", "auto_apply_on_select", "custom_fonts", "item_language"):
+        for old in ("hud_scale", "minimap_scale", "auto_apply_on_select", "custom_fonts", "item_language"):
             self.assertNotIn(old, DEFAULT_CONFIG)
 
     def test_arcana_is_decided_by_rarity_or_prefab_only(self):
@@ -1250,11 +1407,10 @@ class V154Test(unittest.TestCase):
         self.assertFalse(self.db.items["paid_head"].is_arcana)
         self.assertFalse(self.db.items["frostbloom_blade"].is_arcana)
 
-    def test_taunts_and_statues_are_gone(self):
+    def test_taunts_stay_out_and_statues_are_not_in_the_catalog(self):
         self.assertEqual(self.db.get_hero_catalog(HERO)["taunts"], [])
         self.assertNotIn("statues", self.db.categories)
-        self.assertNotIn("heroic_statue", [g["slot"] for g in self.db.get_hero_catalog(HERO)["slots"]])
-
+        self.assertNotIn("kill_effects", self.db.categories)
 
 class RPCTest(unittest.TestCase):
     def make(self, **kw):
@@ -1284,7 +1440,7 @@ class RPCTest(unittest.TestCase):
         self.assertTrue(self.wait(lambda: c["updates"]))
         u = c["updates"][-1]
         self.assertEqual(u["state"], "Выбирает героя")
-        self.assertEqual(u["details"], "Open Source")
+        self.assertEqual(u["details"], "Гардероб Dota 2")
         self.assertEqual(u["large_image"], "icon")
         self.assertEqual(u["buttons"][0]["url"], "https://github.com/therample/dota2-chameleon")
         self.assertEqual(c["cid"], "1563628624442298510")
@@ -1488,12 +1644,41 @@ class V155Test(unittest.TestCase):
         src = {"visuals": {"asset_modifier": {"type": "screen_shader", "modifier": "materials/dev/noir_post.vmat"}}}
         self.assertEqual(a._sound_cursor_swaps("shaders", src, []), 1)
         self.assertEqual(a._swap_pairs, {"materials/dev/deferred_post_process.vmat_c": "materials/dev/noir_post.vmat_c"})
-        a._files_cache = {"soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c": "soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c",
-                          "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts_c": "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts_c"}
         a._swap_pairs = {}
-        src = {"visuals": {"asset_modifier": {"type": "announcer", "asset": "announcer", "modifier": "announcer_dlc_bastion"}}}
-        self.assertEqual(a._sound_cursor_swaps("announcers", src, []), 1)
-        self.assertIn("soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c", a._swap_pairs)
+        # the shared fixture carries no readable event scripts: a small in-memory index stands in
+        from chameleon.soundevents import SoundEventIndex
+        from chameleon.deps import BaseIndex
+
+        class _FakeIndex(SoundEventIndex):
+            def __init__(self, scripts):
+                self._cache = dict(scripts)
+
+        class _FakeReader:
+            def __init__(self, files):
+                self.files = files
+        a._sound_index_cache = _FakeIndex({
+            "soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c": vsndevts(
+                {"announcer_announcer_welcome_01": ["sounds/vo/announcer/announcer_welcome_01.vsnd"]}),
+            "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts_c": vsndevts(
+                {"announcer_dlc_bastion_announcer_welcome_01": ["sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd"]}),
+        })
+        a._base_index_cache = BaseIndex([_FakeReader({
+            "sounds/vo/announcer/announcer_welcome_01.vsnd_c": {},
+            "sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd_c": {}})])
+        src = {"visuals": {"asset_modifier": {"type": "announcer", "asset": "announcer",
+                                              "modifier": "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts"}}}
+        self.assertGreater(a._sound_cursor_swaps("announcers", src, []), 0)
+        # the D2PFX layout: ONE rebuilt script at the STOCK path, the pack's events under the
+        # stock names, and NO .vsnd file swaps at all (the voices already live in the game)
+        self.assertEqual(a._swap_pairs, {})
+        self.assertEqual(list(a._generated_sounds), ["soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c"])
+        from chameleon.kv3bin import kv3_read, resource_data
+        kv = kv3_read(resource_data(a._generated_sounds[
+            "soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c"]))
+        ev = dict(kv.root.members)["announcer_announcer_welcome_01"]
+        files = [x.s for k, v in ev.members if k == "vsnd_files" for x in
+                 ((v.items if v.kind == "array" else [v]))]
+        self.assertEqual(files, ["sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd"])
         a._files_cache = {"particles/ui_mouseactions/selected_ring.vpcf_c": "particles/ui_mouseactions/selected_ring.vpcf_c",
                           "particles/econ/rings/gold_ring.vpcf_c": "particles/econ/rings/gold_ring.vpcf_c"}
         a._swap_pairs = {}
@@ -1510,17 +1695,20 @@ class V155Test(unittest.TestCase):
         self.assertTrue(self.db.EMBLEM_JUNK.search("Arc Warden BP 2021 Ambient Fx"))
         from chameleon.presets import PresetManager
         import inspect
-        self.assertEqual(list(inspect.signature(PresetManager.save_preset).parameters)[1:], ["name", "overrides", "settings", "river_color", "background"])
+        self.assertEqual(list(inspect.signature(PresetManager.save_preset).parameters)[1:], ["name", "overrides", "settings", "river_color", "background", "gem_colors"])
 
 
-REF_LAST_A = "6gwAAAwAAwAIAAAAAgAAAFJFREkUAAAAeAEAAERBVEGAAQAASgsAAFAAAAACAAAAAAAAAAAAAADUAAAAAQAAAAQBAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAEAAAEAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAFEAAAAAAAAAAQAAAEoAAAB6AAAAnA0DOgIAAABwYW5vcmFtYS9sYXlvdXQvZGFzaGJvYXJkX2JhY2tncm91bmRfbGFzdF9tYXRjaC52eG1sAGRvdGEAcGFub3JhbWEvbGF5b3V0L2Rhc2hib2FyZF9iYWNrZ3JvdW5kX2xhc3RfbWF0Y2gueG1sAGRvdGEAABAAAAAkAAAAAAAAAAAAAABfX19PdmVycmlkZUlucHV0RGF0YV9fXwBCaW5hcnlCbG9iQXJnAAAAIAAAAAwAAAABAAAAAAAAAENvbXBpbGVQYW5vcmFtYQBQYW5vcmFtYSBMYXlvdXQgQ29tcGlsZXIgVmVyc2lvbgAAAAAIAAAAAAAAAElzQ2hpbGRSZXNvdXJjZQCcDQM6AAA8cm9vdD4KICAgIDxzdHlsZXM+CiAgICAgICAgPGluY2x1ZGUgc3JjPSJzMnI6Ly9wYW5vcmFtYS9zdHlsZXMvZG90YXN0eWxlcy52Y3NzIiAvPgogICAgICAgIDxpbmNsdWRlIHNyYz0iczJyOi8vcGFub3JhbWEvc3R5bGVzL2Rhc2hib2FyZF9iYWNrZ3JvdW5kX2xhc3RfbWF0Y2gudmNzcyIgLz4KICAgICAgICA8aW5jbHVkZSBzcmM9InMycjovL3Bhbm9yYW1hL3N0eWxlcy9kYXNoYm9hcmRfYmFja2dyb3VuZF9sYXN0X21hdGNoX2hlcm9zY2FsZS52Y3NzIiAvPgogICAgPC9zdHlsZXM+CiAgICA8RE9UQURhc2hib2FyZEJhY2tncm91bmRMYXN0TWF0Y2g+CiAgICAgICAgPERPVEFTY2VuZVBhbmVsIGlkPSJCYWNrZ3JvdW5kU2NlbmUiIG1hcD0ic2NlbmVzL2Rhc2hib2FyZF9iYWNrZ3JvdW5kL2Rhc2hib2FyZF9iYWNrZ3JvdW5kX2xhc3RfbWF0Y2hfcmFkaWFudCIgY2FtZXJhPSJ2ZXJzdXNfY2FtZXJhIiBsaWdodD0idmVyc3VzX2xpZ2h0IiBkZWZlcnJlZGFscGhhPSJmYWxzZSIgcmVuZGVyZGVmZXJyZWQ9InRydWUiIHBhcnRpY2xlb25seT0iZmFsc2UiIHN0eWxlPSJ2aXNpYmlsaXR5OiBjb2xsYXBzZTsiIC8+CiAgICAgICAgPE1vdmllUGFuZWwgaWQ9IkNoYW1lbGVvbkJhY2tncm91bmQiIHNyYz0iczJyOi8vZDJjaGFtZWxlb24vbWVudV9iYWNrZ3JvdW5kLndlYm0iIHJlcGVhdD0idHJ1ZSIgYXV0b3BsYXk9Im9ubG9hZCIgaGl0dGVzdD0iZmFsc2UiIHN0eWxlPSJ3aWR0aDogMTAwJTsgaGVpZ2h0OiAxMDAlOyBob3Jpem9udGFsLWFsaWduOiBjZW50ZXI7IHZlcnRpY2FsLWFsaWduOiBjZW50ZXI7IiAvPgogICAgICAgIDxQYW5lbCBpZD0iQ2hhbWVsZW9uQmFja2dyb3VuZERpbSIgaGl0dGVzdD0iZmFsc2UiIHN0eWxlPSJ3aWR0aDogMTAwJTsgaGVpZ2h0OiAxMDAlOyBob3Jpem9udGFsLWFsaWduOiBjZW50ZXI7IHZlcnRpY2FsLWFsaWduOiBjZW50ZXI7IGJhY2tncm91bmQtY29sb3I6ICMwMDAwMDAxYTsiIC8+CiAgICAgICAgPFBhbmVsIGNsYXNzPSJCYWNrZ3JvdW5kRmFkZU92ZXJsYXkiIGhpdHRlc3Q9ImZhbHNlIiBzdHlsZT0idmlzaWJpbGl0eTogY29sbGFwc2U7IiAvPgogICAgICAgIDxQYW5lbCBpZD0iQkdWaWduZXR0ZSIgaGl0dGVzdD0iZmFsc2UiIHN0eWxlPSJ2aXNpYmlsaXR5OiBjb2xsYXBzZTsiIC8+CiAgICAgICAgPFBhbmVsIGlkPSJEZXRhaWxzQ29udGFpbmVyIiBzdHlsZT0idmlzaWJpbGl0eTogY29sbGFwc2U7Ij4KICAgICAgICAgICAgPExhYmVsIGNsYXNzPSJMYXN0TWF0Y2hUaXRsZSIgdGV4dD0iI0RPVEFfQmFja2dyb3VuZF9MYXN0TWF0Y2hfVGl0bGUiIC8+CiAgICAgICAgICAgIDxMYWJlbCBjbGFzcz0iSGVyb05hbWUiIHRleHQ9IntnOmRvdGFfaGVyb19uYW1lOmhlcm9faWR9IiAvPgogICAgICAgICAgICA8UGFuZWwgY2xhc3M9Ik1hdGNoSW5mbyI+CiAgICAgICAgICAgICAgICA8TGFiZWwgaWQ9IldpbiIgY2xhc3M9Ik1hdGNoT3V0Y29tZSBHcmVlbiIgdGV4dD0iI2RvdGFfcHJvZmlsZV9yZWNlbnRfZ2FtZV9yZXN1bHRfd2luIiAvPgogICAgICAgICAgICAgICAgPExhYmVsIGlkPSJMb3NzIiBjbGFzcz0iTWF0Y2hPdXRjb21lIFJlZCIgdGV4dD0iI2RvdGFfcHJvZmlsZV9yZWNlbnRfZ2FtZV9yZXN1bHRfbG9zcyIgLz4KICAgICAgICAgICAgICAgIDxMYWJlbCBpZD0iTm90U2NvcmVkIiBjbGFzcz0iTWF0Y2hPdXRjb21lIiB0ZXh0PSIjZG90YV9wcm9maWxlX3JlY2VudF9nYW1lX3Jlc3VsdF9ub3RzY29yZWQiIC8+CiAgICAgICAgICAgICAgICA8TGFiZWwgY2xhc3M9IktEQUxhYmVsIiB0ZXh0PSIjRE9UQV9CYWNrZ3JvdW5kX0xhc3RNYXRjaF9LREEiIC8+CiAgICAgICAgICAgICAgICA8TGFiZWwgY2xhc3M9IktEQSIgdGV4dD0ie2k6a2lsbHN9IC8ge2k6ZGVhdGhzfSAvIHtpOmFzc2lzdHN9IiAvPgogICAgICAgICAgICA8L1BhbmVsPgogICAgICAgICAgICA8UGFuZWwgaWQ9Ikl0ZW1zIj4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtMCIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtMSIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtMiIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtMyIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtNCIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgICAgIDxET1RBSXRlbUltYWdlIGlkPSJJdGVtNSIgY2xhc3M9Ikl0ZW1JbWFnZSIgLz4KICAgICAgICAgICAgPC9QYW5lbD4KICAgICAgICAgICAgPFRleHRCdXR0b24gaWQ9IlZpZXdEZXRhaWxzQnV0dG9uIiB0ZXh0PSIjRE9UQV9CYWNrZ3JvdW5kX0xhc3RNYXRjaF9WaWV3TWF0Y2giIG9uYWN0aXZhdGU9IkRPVEFTaG93TGFzdE1hdGNoRGV0YWlscygpIiAvPgogICAgICAgIDwvUGFuZWw+CiAgICAgICAgPFRleHRCdXR0b24gdGV4dD0iKERFQlVHKSBSZXNldCIgaWQ9IkRlYnVnUmVzZXRCdXR0b24iIG9uYWN0aXZhdGU9IkRPVEFCYWNrZ3JvdW5kTGFzdE1hdGNoRGVidWdSZXNldCgpIiBzdHlsZT0idmlzaWJpbGl0eTogY29sbGFwc2U7IiAvPgogICAgICAgIDxQYW5lbCBpZD0iTWlzc2luZ0RhdGFDb250YWluZXIiIHN0eWxlPSJ2aXNpYmlsaXR5OiBjb2xsYXBzZTsiPgogICAgICAgICAgICA8TGFiZWwgY2xhc3M9Ik1pc3NpbmdEYXRhVGl0bGUiIHRleHQ9IiNET1RBX0JhY2tncm91bmRfTGFzdE1hdGNoX1dlbGNvbWVUb0RvdGEiIC8+CiAgICAgICAgPC9QYW5lbD4KICAgIDwvRE9UQURhc2hib2FyZEJhY2tncm91bmRMYXN0TWF0Y2g+Cjwvcm9vdD4K"
-REF_MANAGER = "wAIAAAwAAwAIAAAAAgAAAFJFREkUAAAAeAEAAERBVEGAAQAAIAEAAFAAAAACAAAAAAAAAAAAAADQAAAAAQAAAAABAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAEAAAEAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAE4AAAAAAAAAAQAAAEcAAAB0AAAAs1WdWgIAAABwYW5vcmFtYS9sYXlvdXQvZGFzaGJvYXJkX2JhY2tncm91bmRfbWFuYWdlci52eG1sAGRvdGEAcGFub3JhbWEvbGF5b3V0L2Rhc2hib2FyZF9iYWNrZ3JvdW5kX21hbmFnZXIueG1sAGRvdGEAAAAAEAAAACQAAAAAAAAAAAAAAF9fX092ZXJyaWRlSW5wdXREYXRhX19fAEJpbmFyeUJsb2JBcmcAAAAgAAAADAAAAAEAAAAAAAAAQ29tcGlsZVBhbm9yYW1hAFBhbm9yYW1hIExheW91dCBDb21waWxlciBWZXJzaW9uAAAAAAAAAAAIAAAAAAAAAElzQ2hpbGRSZXNvdXJjZQCzVZ1aAAA8cm9vdD4KICAgIDxzdHlsZXM+CiAgICAgICAgPGluY2x1ZGUgc3JjPSJzMnI6Ly9wYW5vcmFtYS9zdHlsZXMvZG90YXN0eWxlcy52Y3NzIiAvPgogICAgICAgIDxpbmNsdWRlIHNyYz0iczJyOi8vcGFub3JhbWEvc3R5bGVzL2Rhc2hib2FyZF9iYWNrZ3JvdW5kX21hbmFnZXIudmNzcyIgLz4KICAgIDwvc3R5bGVzPgogICAgPERPVEFEYXNoYm9hcmRCYWNrZ3JvdW5kTWFuYWdlciBvdmVycmlkZS1iYWNrZ3JvdW5kPSJET1RBRGFzaGJvYXJkQmFja2dyb3VuZExhc3RNYXRjaCIgLz4KPC9yb290Pgo="
 
 
 class V156Test(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.game = build_fake_dota(Path(_TMP) / "v156")
+        # the game's own three layouts, so the background is patched out of them (the d2mm way)
+        b = VPKBuilder()
+        for p, d in {**GAME_FILES, **menu_layout_files()}.items():
+            b.add_data(d, p)
+        b.build_standalone(cls.game / "game" / "dota" / "pak01_dir.vpk")
         cls.db = SkinDatabase(cls.game)
         assert cls.db.initialize()
 
@@ -1529,31 +1717,16 @@ class V156Test(unittest.TestCase):
         self.addCleanup(a.restore)
         return a
 
-    def test_menu_layouts_are_byte_identical_to_the_reference_containers(self):
-        import base64
-        from chameleon import panorama as pa
-        files = pa.menu_files(0, 10)
-        self.assertEqual(files[pa.LAST_MATCH], base64.b64decode(REF_LAST_A))
-        self.assertEqual(files[pa.MANAGER], base64.b64decode(REF_MANAGER))
-        head, blocks = pa.read_blocks(files[pa.LAST_MATCH])
-        self.assertEqual([n for n, _ in blocks], [b"REDI", b"DATA"])
-        text = pa.get_source(files[pa.LAST_MATCH])
-        self.assertIn('src="s2r://d2chameleon/menu_background.webm"', text)
-        self.assertTrue(text.isascii())
+    def _panels_of(self, data, name):
+        from chameleon.kv3bin import kv3_read, resource_data
+        from chameleon.panorama import laco_panels, laco_children, _at_mut, _field
+        kv = kv3_read(resource_data(data, "LaCo"))
+        return kv, [_at_mut(kv.root, p) for p in laco_panels(kv.root, name)]
 
-    def test_blur_and_dim_reach_the_layout(self):
-        from chameleon import panorama as pa
-        text = pa.get_source(pa.menu_files(8, 30)[pa.LAST_MATCH])
-        self.assertIn("blur: gaussian(8);", text)
-        self.assertIn("#0000004c", text)
-        flat = pa.get_source(pa.menu_files(0, 0)[pa.LAST_MATCH])
-        self.assertNotIn("blur:", flat)
-        self.assertIn("#00000000", flat)
-        self.assertIn("#000000e6", pa.get_source(pa.menu_files(0, 999)[pa.LAST_MATCH]))
-
-    def test_background_end_to_end_needs_no_layout_from_the_game(self):
+    def test_menu_background_is_patched_out_of_the_games_own_layouts(self):
         import vpk
         from chameleon import panorama as pa
+        from chameleon.panorama import _field
         a = self.ap(bg_blur=6, bg_dim=30)
         a.background_builder.convert = lambda src, progress=None: None
         vid = Path(_TMP) / "bg156.webm"
@@ -1563,8 +1736,85 @@ class V156Test(unittest.TestCase):
         self.assertTrue(a.commit(), a.last_report)
         pak = vpk.open(str(a.pak_path))
         self.assertEqual(pak.get_file("d2chameleon/menu_background.webm").read(), vid.read_bytes())
-        self.assertIn("gaussian(6)", pa.get_source(pak.get_file(pa.LAST_MATCH).read()))
+        # the last-match layout: our MoviePanel in it, Valve's own panels collapsed
+        kv, shown = self._panels_of(pak.get_file(pa.LAST_MATCH).read(), pa.SHOWN)
+        self.assertTrue(shown)
+        kids = shown[0].get("vecChildren")
+        names = [(_field(c, "name"), _field(c, "eType")) for c in kids.items]
+        self.assertIn(("MoviePanel", "PANEL"), names)
+        movie = next(c for c in kids.items if _field(c, "name") == "MoviePanel")
+        from chameleon.panorama import laco_children
+        src = next((_field(c.get("child"), "name") for c in laco_children(movie)
+                    if _field(c, "eType") == "PANEL_ATTRIBUTE" and _field(c, "name") == "src"), None)
+        self.assertEqual(src, "s2r://d2chameleon/menu_background.webm")
+        # the dashboard and the manager: every manager panel points at the last match
+        for path in (pa.DASHBOARD, pa.MANAGER):
+            kv2, managers = self._panels_of(pak.get_file(path).read(), "DOTADashboardBackgroundManager")
+            self.assertTrue(managers, path)
+            for m in managers:
+                pairs = [(_field(c, "name"), _field(c.get("child"), "name"))
+                         for c in (m.get("vecChildren") or m.get("child") and []).items
+                         if _field(c, "eType") == "PANEL_ATTRIBUTE"] if m.get("vecChildren") else []
+                pairs = pairs or [(_field(c, "name"), _field(c.get("child"), "name"))
+                                  for c in [m.get("child")] if c is not None and _field(c, "eType") == "PANEL_ATTRIBUTE"]
+                self.assertIn(("override-background", pa.SHOWN), pairs)
         self.assertEqual(a.last_report["background"]["error"], "")
+
+    def test_blur_and_dim_reach_the_patched_layout(self):
+        import vpk
+        from chameleon import panorama as pa
+        from chameleon.panorama import _field
+        a = self.ap(bg_blur=8, bg_dim=30)
+        a.background_builder.convert = lambda src, progress=None: None
+        vid = Path(_TMP) / "bg156b.webm"
+        vid.write_bytes(b"\x1a\x45\xdf\xa3" + b"V_VP9" + b"X" * 100)
+        a.set_background(str(vid))
+        a.apply_hero_skin(HERO, "paid_head")
+        self.assertTrue(a.commit(), a.last_report)
+        pak = vpk.open(str(a.pak_path))
+        kv, shown = self._panels_of(pak.get_file(pa.LAST_MATCH).read(), pa.SHOWN)
+        kids = shown[0].get("vecChildren").items
+        from chameleon.panorama import laco_children
+        styles = []
+        for c in kids:
+            styles += [_field(a.get("child"), "name") for a in laco_children(c)
+                       if _field(a, "eType") == "PANEL_ATTRIBUTE" and _field(a, "name") == "style"]
+        self.assertTrue(any("gaussian( 8 )" in s for s in styles), styles)
+        self.assertTrue(any("#0000004c" in s for s in styles), styles)
+
+    def test_a_picture_background_needs_no_video_and_no_ffmpeg(self):
+        import vpk
+        from chameleon import panorama as pa
+        from chameleon.panorama import _field
+        a = self.ap()
+        png = Path(_TMP) / "bg156.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"P" * 60)
+        a.background_builder._convert_image = lambda src: png
+        a.set_background(str(png))
+        a.apply_hero_skin(HERO, "paid_head")
+        self.assertTrue(a.commit(), a.last_report)
+        pak = vpk.open(str(a.pak_path))
+        self.assertEqual(pak.get_file("d2chameleon/menu_background.png").read(), png.read_bytes())
+        kv, shown = self._panels_of(pak.get_file(pa.LAST_MATCH).read(), pa.SHOWN)
+        kids = shown[0].get("vecChildren").items
+        names = [(_field(c, "name"), _field(c, "eType")) for c in kids]
+        self.assertIn(("Image", "PANEL"), names)
+        self.assertNotIn(("MoviePanel", "PANEL"), names)
+        self.assertEqual(a.last_report["background"]["error"], "")
+
+    def test_a_game_without_layouts_reports_why_the_background_did_not_apply(self):
+        game = build_fake_dota(Path(_TMP) / "v156_nolayout")
+        db = SkinDatabase(game)
+        self.assertTrue(db.initialize())
+        a = SkinApplier(game, db, {"pack_resources": True})
+        self.addCleanup(a.restore)
+        a.background_builder.convert = lambda src, progress=None: None
+        vid = Path(_TMP) / "bg156c.webm"
+        vid.write_bytes(b"\x1a\x45\xdf\xa3" + b"V_VP9" + b"X" * 100)
+        a.set_background(str(vid))
+        a.apply_hero_skin(HERO, "paid_head")
+        self.assertTrue(a.commit(), a.last_report)
+        self.assertIn("could not be patched", a.last_report["background"]["error"])
 
     def test_background_refuses_what_gives_a_black_menu(self):
         a = self.ap()
@@ -1624,33 +1874,39 @@ class V156Test(unittest.TestCase):
         self.assertFalse(f(["Monkey_Armor"]) or f(["Compass_Wings"]) or f(["Spinning_Blades"]) or f(["Mount_Armor", "Barding"]))
 
     def test_web_icon_lookup_caches_and_survives_offline(self):
-        from chameleon.webicons import MarketIcons, icon_url_from_search
-        calls = []
-
-        def fetch_json(url, params):
-            calls.append(params["query"])
-            if params["query"] == "Tempest of the Dragon":
-                return {"success": True, "results": [{"asset_description": {"market_hash_name": "Other", "icon_url": "no"}},
-                                                     {"asset_description": {"market_hash_name": "Tempest of the Dragon", "icon_url": "ICON123"}}]}
-            return {"success": True, "results": []}
+        from chameleon.webicons import (WebCache, source_plan, search_icon_url,
+                                        listing_icon_url)
+        # the market's SEARCH page: only the card whose title is the item's counts
+        econ = "https://community.cloudflare.steamstatic.com/economy/image/ICON123456789012345678901234567890123456789012"
+        page = ('--line-clamp:2">Other Thing </span><i></i>'
+                f'<div style="--bg-image:url({econ})"></div>'
+                '--line-clamp:2">Tempest of the Dragon </span><i></i>'
+                f'<div style="--bg-image:url({econ})"></div>')
+        self.assertEqual(search_icon_url(page, "Tempest of the Dragon"), f"{econ}/256x256")
+        self.assertIsNone(search_icon_url(page, "Nothing of the sort"))
+        # the market's LISTING page: the item's own art is the og:image
+        self.assertEqual(listing_icon_url(f'<meta property="og:image" content="{econ}">'),
+                         f"{econ}/256x256")
+        # the ask plan: the item's own listing page first, the search page next, Liquipedia last,
+        # the dead JSON endpoint and the Fandom wiki never
+        plan = source_plan("Tempest of the Dragon")
+        self.assertEqual(plan[0][2], "listing")
+        self.assertTrue(plan[0][0].startswith("https://steamcommunity.com/market/listings/570/Tempest"))
+        self.assertEqual(plan[1][2], "search")
+        self.assertFalse(any("/market/search/render/" in u for u, _a, _m in plan))
+        self.assertTrue(plan[-1][0].startswith("https://liquipedia.net/commons/api.php"))
+        self.assertFalse(any("fandom.com" in u for u, _a, _m in plan))
+        # a hit's URL and a miss both survive a reload on disk (the miss for a week)
         cache = Path(_TMP) / "market.json"
         cache.unlink(missing_ok=True)
-        m = MarketIcons(cache, fetch_json, lambda u: b"PNG:" + u.encode(), lambda s: None)
-        want = "https://community.cloudflare.steamstatic.com/economy/image/ICON123/256x256"
-        self.assertEqual(m.url_for("Tempest of the Dragon"), want)
-        self.assertIsNone(m.url_for("Unknown thing"))
-        self.assertEqual(m.url_for("Tempest of the Dragon"), want)
-        self.assertEqual(m.url_for("Unknown thing"), None)
-        self.assertEqual(calls, ["Tempest of the Dragon", "Unknown thing"])
-        self.assertTrue(m.image_for("Tempest of the Dragon").startswith(b"PNG:https://community.cloudflare"))
-
-        def offline(u, p):
-            raise RuntimeError("offline")
-        m2 = MarketIcons(cache, offline, None, lambda s: None)
-        self.assertEqual(m2.url_for("Tempest of the Dragon"), want)
-        self.assertIsNone(m2.url_for("never searched"))
-        self.assertNotIn("never searched", m2.urls)
-        self.assertIsNone(icon_url_from_search({"success": True, "results": [{"asset_description": {"market_hash_name": "A", "icon_url": "i"}}]}, "B"))
+        c = WebCache(cache)
+        c.remember_url("Tempest of the Dragon", "https://x/y.png")
+        c.remember_miss("Unknown thing")
+        c2 = WebCache(cache)
+        self.assertEqual(c2.known_url("Tempest of the Dragon"), "https://x/y.png")
+        self.assertTrue(c2.miss_fresh("Unknown thing"))
+        self.assertFalse(c2.miss_fresh("never searched"))
+        self.assertNotIn("never searched", c2.urls)
 
     def test_preview_picks_a_neutral_line_and_finds_audio(self):
         from chameleon.preview import pick_file, extract_audio
@@ -1671,3 +1927,286 @@ class V156Test(unittest.TestCase):
         self.assertEqual(IconManager._hub().item_source, "web")
         IconManager.configure("auto", True, "bogus")
         self.assertEqual(IconManager._hub().item_source, "game")
+
+
+class V157Test(unittest.TestCase):
+    """Real-data shapes taken from a live items_game.txt (announcer / mega-kills / cursor packs, gem colours)."""
+    HERO = "npc_dota_hero_sparrow"
+    ITEMS = """"items_game"
+{
+  "prefabs"
+  {
+    "wearable" { "item_class" "wearable" }
+    "cursor_pack" { "item_slot" "cursor_pack" "item_type_name" "#DOTA_WearableType_Cursor_Pack" }
+    "announcer" { "item_class" "dota_item_wearable" "item_slot" "none" }
+  }
+  "items"
+  {
+    "1000" { "name" "default_weapon" "prefab" "default_item" "item_slot" "weapon" "used_by_heroes" { "%(h)s" "1" }
+             "model_player" "models/heroes/sparrow/weapon.vmdl" }
+    "11089" { "name" "Announcer: Bastion" "prefab" "announcer" "item_slot" "announcer" "item_rarity" "mythical"
+              "image_inventory" "econ/announcer/announcer_bastion"
+              "visuals" {
+                "asset_modifier0" { "type" "announcer" "asset" "npc_dota_hero_announcer_dlc_bastion"
+                                   "modifier" "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts" }
+                "asset_modifier1" { "type" "announcer_preview" "asset" "sounds/vo/announcer_dlc_bastion/welcome.vsnd"
+                                   "modifier" "#DOTA_Announcer_Preview_Bastion_01" } } }
+    "11869" { "name" "Mega-Kills: Bastion" "prefab" "announcer" "item_slot" "mega_kills" "item_rarity" "mythical"
+              "image_inventory" "econ/announcer/announcer_bastion_megakill"
+              "visuals" {
+                "asset_modifier0" { "type" "announcer" "asset" "npc_dota_hero_announcer_dlc_bastion_killing_spree"
+                                   "modifier" "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion_killing_spree.vsndevts" }
+                "asset_modifier1" { "type" "announcer_preview" "asset" "sounds/vo/announcer_dlc_bastion_killing_spree/kill_double.vsnd"
+                                   "modifier" "#DOTA_Announcer_Preview_Bastion_KS_01" } } }
+    "11173" { "name" "Default Announcer" "prefab" "announcer" "baseitem" "1" "item_slot" "announcer" "player_loadout" "1"
+              "image_inventory" "econ/announcer/announcer_default"
+              "visuals" { "asset_modifier0" { "type" "announcer_preview" "asset" "sounds/vo/announcer/announcer_battle_prepare_01.vsnd"
+                                           "modifier" "#DOTA_Announcer_Preview_Default_01" } } }
+    "202"  { "name" "Default Cursor Pack" "prefab" "cursor_pack" "baseitem" "1" "item_slot" "weapon"
+             "item_quality" "base" "image_inventory" "econ/cursor_pack/cursor_pack_default" }
+    "10540" { "name" "Unbroken Stallion Cursor Pack" "prefab" "cursor_pack" "item_rarity" "mythical"
+              "image_inventory" "econ/cursor_pack/berserker_centaur"
+              "visuals" { "asset_modifier0" { "type" "cursor_pack" "asset" "resource/cursor/workshop/berserker_centaur"
+                                             "modifier" "resource/cursor/workshop/berserker_centaur" } } }
+    "3001" { "name" "Prismatic Gem" "prefab" "socket_gem" "item_type_name" "#DOTA_WearableType_Prismatic_Gem" }
+    "3010" { "name" "prismatic_crimson" "item_name" "#DOTA_Item_Prismatic_Crimson" "prefab" "socket_gem"
+             "item_type_name" "#DOTA_WearableType_Prismatic_Gem"
+             "visuals" { "asset_modifier0" { "type" "particle" "asset" "particles/units/heroes/hero_sparrow/arcana_glow.vpcf"
+                                             "modifier" "particles/econ/gems/crimson.vpcf" } } }
+    "2009" { "name" "arcana_color" "item_name" "#DOTA_Item_Color_Arcana" "prefab" "arcana" "item_slot" "weapon"
+              "image_inventory" "econ/items/sparrow/arcana/arcana_icon" "used_by_heroes" { "%(h)s" "1" }
+              "visuals" {
+                "asset_modifier" { "type" "entity_model" "asset" "%(h)s" "modifier" "models/heroes/sparrow/sparrow_arcana.vmdl" }
+                "asset_modifier" { "type" "particle" "asset" "particles/units/heroes/hero_sparrow/arcana_glow.vpcf"
+                                   "modifier" "particles/econ/gems/crimson.vpcf" }
+                "styles" { "0" { "name" "#DOTA_Style_Classic" } "1" { "name" "#DOTA_Style_Crimson" } "2" { "name" "#DOTA_Style_Verdant" } } } }
+  }
+}
+""" % {"h": HERO}
+    HEROES = """"DOTAHeroes"
+{
+  "%(h)s" { "Model" "models/heroes/sparrow/sparrow.vmdl" "AttributePrimary" "DOTA_ATTRIBUTE_AGILITY" "workshop_guide_name" "Sparrow" }
+}
+""" % {"h": HERO}
+    LOC = ('"lang" { "Language" "English" "Tokens" { "DOTA_Item_Announcer_Bastion" "Announcer: Bastion" '
+           '"DOTA_Item_MegaKills_Bastion" "Mega-Kills: Bastion" "DOTA_Item_Unbroken_Stallion_Cursor_Pack" "Unbroken Stallion Cursor Pack" '
+           '"DOTA_Item_Prismatic_Crimson" "Prismatic Gem: Crimson" "DOTA_Item_Color_Arcana" "Color Arcana" '
+           '"DOTA_Style_Classic" "Classic" "DOTA_Style_Crimson" "Crimson" "DOTA_Style_Verdant" "Verdant" } }')
+
+    @classmethod
+    def setUpClass(cls):
+        game = cls.game = build_fake_dota(Path(_TMP) / "v157")
+        # replace the shared fixture files with the real-shape ones for this class
+        b = VPKBuilder()
+        cls.FILES = {
+            "scripts/items/items_game.txt": cls.ITEMS.encode(),
+            "scripts/npc/npc_heroes.txt": cls.HEROES.encode(),
+            "resource/localization/dota_english.txt": cls.LOC.encode(),
+            "soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c": vsndevts(
+                {"announcer_announcer_welcome_01": ["sounds/vo/announcer/announcer_welcome_01.vsnd"],
+                 "announcer_announcer_twr_fall_enm_mid": ["sounds/vo/announcer/announcer_twr_fall_enm_mid.vsnd"]}),
+            "soundevents/voscripts/game_sounds_vo_announcer_killing_spree.vsndevts_c": vsndevts(
+                {"announcer_killing_spree_announcer_kill_double_01": ["sounds/vo/announcer_killing_spree/announcer_kill_double_01.vsnd"]}),
+            "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts_c": vsndevts(
+                {"announcer_dlc_bastion_announcer_welcome_01": ["sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd"],
+                 "announcer_dlc_bastion_announcer_twr_fall_enm_mid": ["sounds/vo/announcer_dlc_bastion/announcer_twr_fall_enm_mid.vsnd"]}),
+            "soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion_killing_spree.vsndevts_c": vsndevts(
+                {"announcer_dlc_bastion_killing_spree_announcer_kill_double_01": ["sounds/vo/announcer_dlc_bastion_killing_spree/announcer_kill_double_01.vsnd"]}),
+            "sounds/vo/announcer_dlc_bastion/welcome.vsnd_c": b"V" * 32 + b"OggS" + b"bastion-welcome" * 4,
+            "sounds/vo/announcer_dlc_bastion_killing_spree/kill_double.vsnd_c": b"W" * 32 + b"OggS" + b"bastion-double-kill" * 4,
+            "sounds/vo/announcer/announcer_welcome_01.vsnd_c": b"STOCK_WELCOME" * 4,
+            "sounds/vo/announcer/announcer_twr_fall_enm_mid.vsnd_c": b"STOCK_TWR" * 4,
+            "sounds/vo/announcer_killing_spree/announcer_kill_double_01.vsnd_c": b"STOCK_DOUBLE" * 4,
+            "sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd_c": b"BASTION_WELCOME" * 4,
+            "sounds/vo/announcer_dlc_bastion/announcer_twr_fall_enm_mid.vsnd_c": b"BASTION_TWR" * 4,
+            "sounds/vo/announcer_dlc_bastion_killing_spree/announcer_kill_double_01.vsnd_c": b"BASTION_DOUBLE" * 4,
+            "resource/cursor/arrow.ani": b"STOCK_ARROW" * 6,
+            "resource/cursor/text.cur": b"STOCK_TEXT" * 6,
+            "resource/cursor/workshop/berserker_centaur/arrow.ani": b"PACK_ARROW" * 6,
+            "resource/cursor/workshop/berserker_centaur/text.cur": b"PACK_TEXT" * 6,
+            "resource/cursor/workshop/berserker_centaur/move.ani": b"PACK_MOVE" * 6,
+            "particles/econ/gems/crimson.vpcf_c": b"GEM_CRIMSON" * 4,
+            "particles/units/heroes/hero_sparrow/arcana_glow.vpcf_c": b"ORIGINAL_GLOW" * 4,
+            "models/heroes/sparrow/sparrow_arcana.vmdl_c": b"ARCANA_MODEL" * 6,
+            "models/heroes/sparrow/weapon.vmdl_c": b"W" * 32,
+        }
+        for p, d in cls.FILES.items():
+            b.add_data(d, p)
+        b.build_standalone(game / "game" / "dota" / "pak01_dir.vpk")
+        # Dota ships the packs' voice (and their event scripts) in the LANGUAGE folder's own pak,
+        # not in the main one: game/dota_english/pak01_dir.vpk. Without reading those, a voice
+        # swap matches nothing at all - the "announcers appear but replace nothing" bug.
+        lang = VPKBuilder()
+        for p, d in cls.FILES.items():
+            if "announcer_dlc_bastion" in p and (p.endswith(".vsndevts_c") or p.endswith(".vsnd_c")):
+                lang.add_data(d, p)
+        lang.build_standalone(game / "game" / "dota_english" / "pak01_dir.vpk")
+        # the game's cursors live as LOOSE files (no compiler, no pak): the pack's pictures are
+        # read from the pack folder on disk and written over the stock ones (cursors.py)
+        import struct as _st
+
+        def _bmp(r, g, b):
+            body = _st.pack("<BBBB", b, g, r, 255) * 32 * 32
+            return (b"BM" + _st.pack("<IHHI", 54 + len(body), 0, 0, 54)
+                    + _st.pack("<Iiihhiiiiii", 40, 32, 32, 1, 32, 0, len(body), 2835, 2835, 0, 0) + body)
+
+        cur = game / "game" / "dota" / "resource" / "cursor"
+        (cur / "workshop" / "berserker_centaur").mkdir(parents=True)
+        (cur / "arrow.ani").write_bytes(b"STOCK_ARROW" * 6)
+        (cur / "arrow.bmp").write_bytes(_bmp(9, 9, 9))
+        (cur / "cursor.res").write_text(
+            '"resource/cursor/cursor.res"\n{\n\t"arrow"\n\t{\n\t\t"hotx"\t\t"0"\n\t\t"hoty"\t\t"4"\n\t}\n}\n',
+            encoding="utf-8")
+        (cur / "workshop" / "berserker_centaur" / "arrow.bmp").write_bytes(_bmp(190, 60, 20))
+        cls.db = SkinDatabase(game)
+        assert cls.db.initialize()
+        cls.cat = {k: sorted(v) for k, v in cls.db.categories.items() if v}
+
+    def ap(self, **cfg):
+        a = SkinApplier(self.game, self.db, dict({"pack_resources": True}, **cfg))
+        self.addCleanup(a.restore)
+        return a
+
+    def pak(self, a):
+        import vpk
+        return vpk.open(str(a.mod_dir / "pak01_dir.vpk"))
+
+    # ---- the pack shapes from a live items_game.txt land in the right tabs ----
+    def test_real_shaped_packs_are_categorized(self):
+        self.assertIn("Announcer: Bastion", self.cat.get("announcers", []))
+        self.assertIn("Mega-Kills: Bastion", self.cat.get("mega_kills", []))
+        self.assertNotIn("Mega-Kills: Bastion", self.cat.get("announcers", []))   # prefab is "announcer" too
+        self.assertIn("Unbroken Stallion Cursor Pack", self.cat.get("cursors", []))
+
+    # ---- announcer / mega-kills: the pack's .vsnd FILES over the stock events' own files,
+    # the events SCRIPT left exactly as the game has it (d2mm's SoundPlan rule) ----
+    def _has(self, pak, path):
+        try:
+            pak.get_file(path)
+            return True
+        except Exception:
+            return False
+
+    def test_announcer_script_is_rebuilt_at_the_stock_path(self):
+        a = self.ap()
+        self.assertTrue(a.apply_category("announcers", "Announcer: Bastion"))
+        self.assertTrue(a.commit())
+        pak = self.pak(a)
+        # the D2PFX layout: ONE rebuilt script at the STOCK path (the pack's script and voice
+        # live in the LANGUAGE pak - reading them is what this whole test exercises), holding
+        # the pack's events under the stock names...
+        data = pak.get_file("soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c").read()
+        from chameleon.kv3bin import kv3_read, resource_data
+        events = dict(kv3_read(resource_data(data)).root.members)
+
+        def files_of(name):
+            ev = events[name]
+            out = []
+            for k, v in ev.members:
+                if k == "vsnd_files":
+                    items = v.items if v.kind == "array" else [v]
+                    out = [x.s for x in items if x.kind == "string"]
+            return out
+
+        self.assertEqual(files_of("announcer_announcer_welcome_01"),
+                         ["sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd"])
+        self.assertEqual(files_of("announcer_announcer_twr_fall_enm_mid"),
+                         ["sounds/vo/announcer_dlc_bastion/announcer_twr_fall_enm_mid.vsnd"])
+        # ...and NO voice files at all are packed: the game's own paks already hold them, so
+        # there is nothing to bloat the mod pak with
+        self.assertFalse(self._has(pak, "sounds/vo/announcer/announcer_welcome_01.vsnd_c"))
+        self.assertFalse(self._has(pak, "sounds/vo/announcer_dlc_bastion/announcer_welcome_01.vsnd_c"))
+
+    def test_the_language_folder_pak_is_among_the_readers(self):
+        lang = [r for r in self.db.vpk_readers if "dota_english" in str(r.path)]
+        self.assertTrue(lang, [str(r.path) for r in self.db.vpk_readers])
+        self.assertIn("soundevents/voscripts/game_sounds_vo_announcer_dlc_bastion.vsndevts_c", lang[0].files)
+
+    def test_mega_kills_script_is_rebuilt_at_the_stock_path(self):
+        a = self.ap()
+        self.assertTrue(a.apply_category("mega_kills", "Mega-Kills: Bastion"))
+        self.assertTrue(a.commit())
+        pak = self.pak(a)
+        data = pak.get_file("soundevents/voscripts/game_sounds_vo_announcer_killing_spree.vsndevts_c").read()
+        from chameleon.kv3bin import kv3_read, resource_data
+        events = dict(kv3_read(resource_data(data)).root.members)
+        ev = events["announcer_killing_spree_announcer_kill_double_01"]
+        files = [x.s for k, v in ev.members if k == "vsnd_files"
+                 for x in (v.items if v.kind == "array" else [v])]
+        self.assertEqual(files,
+                         ["sounds/vo/announcer_dlc_bastion_killing_spree/announcer_kill_double_01.vsnd"])
+        self.assertFalse(self._has(pak, "sounds/vo/announcer_killing_spree/announcer_kill_double_01.vsnd_c"))
+
+    # ---- cursors: every pack cursor file lands over the stock file of the same name ----
+    def test_cursor_pack_files_are_swapped_over_the_stock_cursors(self):
+        a = self.ap()
+        self.assertTrue(a.apply_category("cursors", "Unbroken Stallion Cursor Pack"))
+        self.assertTrue(a.commit())
+        pak = self.pak(a)
+        self.assertFalse(self._has(pak, "resource/cursor/arrow.ani"))       # nothing packed: the
+        self.assertFalse(self._has(pak, "resource/cursor/arrow.bmp"))       # engine reads loose files
+        cur = self.game / "game" / "dota" / "resource" / "cursor"
+        self.assertEqual((cur / "arrow.ani").read_bytes()[:4], b"RIFF")   # a real .ani was built
+        self.assertEqual((cur / "arrow.bmp").read_bytes()[54:58], bytes((20, 60, 190, 255)))  # the pack's colour
+        self.assertEqual((Path(a.cursors.backup_dir) / "arrow.ani").read_bytes(), b"STOCK_ARROW" * 6)
+        a.active_overrides.clear()
+        self.assertTrue(a.commit())
+        self.assertEqual((cur / "arrow.ani").read_bytes(), b"STOCK_ARROW" * 6)   # stock back
+
+    # ---- preview: the pack's own announcer_preview sound is what plays ----
+    def test_preview_uses_the_packs_own_sound(self):
+        from chameleon.preview import preview_sound_paths, find_sound, extract_audio, compiled
+        raw = self.db.items["Announcer: Bastion"].raw_item_data
+        self.assertEqual(preview_sound_paths(raw), ["sounds/vo/announcer_dlc_bastion/welcome.vsnd"])
+        self.assertIn("sounds/vo/announcer_dlc_bastion/welcome.vsnd_c", compiled(*preview_sound_paths(raw)))
+        got = extract_audio(self.FILES["sounds/vo/announcer_dlc_bastion/welcome.vsnd_c"])
+        self.assertEqual(got[0], "audio/ogg")
+        # mega-kills packs too
+        raw2 = self.db.items["Mega-Kills: Bastion"].raw_item_data
+        self.assertEqual(preview_sound_paths(raw2), ["sounds/vo/announcer_dlc_bastion_killing_spree/kill_double.vsnd"])
+        files = [f for r in self.db.vpk_readers for f in r.files]
+        got = find_sound(files, "announcer", ["announcer_dlc_bastion"])
+        self.assertTrue(got.startswith("sounds/vo/announcer_dlc_bastion/") and "welcome" in got, got)
+
+    # ---- gems: a colour gem picks the arcana style of that colour and equips the arcana ----
+    def test_colour_gem_picks_the_matching_arcana_style(self):
+        a = self.ap()
+        self.assertTrue(a.apply_gem(self.HERO, "prismatic_crimson"))
+        self.assertEqual(a.active_overrides.get(f"hero::{self.HERO}::weapon"), "arcana_color")
+        self.assertEqual(a.active_styles.get("arcana_color"), 1)          # "Crimson", not Classic(0)/Verdant(2)
+        self.assertTrue(a.commit())
+        rep = [r for r in a.last_report["overrides"] if r["key"] == f"hero::{self.HERO}::weapon"][0]
+        self.assertNotIn("error", rep, rep)
+
+
+class PersonaSetTest(unittest.TestCase):
+    """A persona that is a set of several items: its parts go on together with the selector and leave with it."""
+    @classmethod
+    def setUpClass(cls):
+        cls.game = build_fake_dota(Path(_TMP) / "persona")
+        cls.db = SkinDatabase(cls.game)
+        assert cls.db.initialize()
+
+    def test_set_mates_of_a_persona_are_found_and_applied_together(self):
+        self.db.item_sets = {"sparrow_set": ["sparrow_persona", "cool_head", "not_an_item"], "other": ["frostbloom_blade"]}
+        self.assertEqual(self.db.persona_parts(HERO, "sparrow_persona"), ["cool_head"])
+        a = SkinApplier(self.game, self.db, {"pack_resources": True})
+        self.addCleanup(a.restore)
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        persona_key = [k for k, v in a.active_overrides.items() if v == "sparrow_persona"][0]
+        self.assertIn("cool_head", a.active_overrides.values())
+        head_key = [k for k, v in a.active_overrides.items() if v == "cool_head"][0]
+        self.assertNotEqual(head_key, persona_key)
+        a.apply_hero_skin(HERO, "styled_head")                       # the user picks the same slot: that wins, the part makes room
+        self.assertIn("styled_head", a.active_overrides.values())
+        del a.active_overrides[persona_key]
+        a.on_removed(persona_key)
+        self.assertNotIn("cool_head", a.active_overrides.values(), "the parts leave with the persona")
+        self.assertIn("styled_head", a.active_overrides.values(), "the user's own pick stays")
+
+    def test_a_persona_without_a_set_works_as_before(self):
+        self.db.item_sets = {}
+        a = SkinApplier(self.game, self.db, {"pack_resources": True})
+        self.addCleanup(a.restore)
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        self.assertEqual(len(a.active_overrides), 1)

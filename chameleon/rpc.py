@@ -13,16 +13,18 @@ CLIENT_ID = "1563628624442298510"
 REPO_URL = "https://github.com/therample/dota2-chameleon"
 
 TEXT = {
-    "en": {"details": "Open Source", "button": "Download Chameleon", "home": "In the main menu", "heroes": "Choosing a hero",
-           "hero": "Dressing {x}", "extras": "Browsing the catalog", "world": "Modifying the river and the world",
+    "en": {"details": "Dota 2 wardrobe", "button": "Download Chameleon", "home": "In the main menu", "heroes": "Choosing a hero",
+           "hero": "Dressing {x}", "extras": "Browsing the catalog", "world": "Changing the menu background",
            "favs": "Looking at favorites", "queue": "Reviewing the selection", "queue_n": "Looking at {x} mods",
            "launch": "Setting up the launch", "presets": "Managing presets", "settings": "Tuning Chameleon",
-           "apply": "Building the mod", "apply_n": "Building a mod of {x} changes"},
-    "ru": {"details": "Open Source", "button": "Скачать Chameleon", "home": "В главном меню", "heroes": "Выбирает героя",
-           "hero": "Наряжает {x}", "extras": "Смотрит каталог", "world": "Модифицирует реку и мир",
+           "apply": "Building the mod", "apply_n": "Building a mod of {x} changes",
+           "gemcolor": "Picking a prismatic colour"},
+    "ru": {"details": "Гардероб Dota 2", "button": "Скачать Chameleon", "home": "В главном меню", "heroes": "Выбирает героя",
+           "hero": "Наряжает {x}", "extras": "Смотрит каталог", "world": "Меняет фон меню",
            "favs": "Смотрит избранное", "queue": "Проверяет выбор", "queue_n": "Смотрит свои моды: {x}",
            "launch": "Настраивает запуск", "presets": "Работает с пресетами", "settings": "Настраивает Chameleon",
-           "apply": "Собирает мод", "apply_n": "Собирает мод из {x} изменений"},
+           "apply": "Собирает мод", "apply_n": "Собирает мод из {x} изменений",
+           "gemcolor": "Выбирает цвет призматика"},
 }
 
 
