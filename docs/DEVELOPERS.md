@@ -20,6 +20,11 @@ default item of every hero – works with other players but can look attached) o
 get an extra base item. `default_mode`: `auto`, `replace`, `create`.
 
 Personas are chosen in their own slot (`persona_selector`); when a hero has no persona default, one is created for that hero only.
+Every persona also brings its own part slots (`weapon_persona_1`, `head_persona_1` ... - one per swappable part,
+each holding that part's DEFAULT item, e.g. Pudge's `Pudge Persona Weapon` #696). While a persona is on, a pick for a
+base slot is redirected onto that slot's persona default part - the persona model does not render the hero's base slots.
+The persona's number (1, 2 ...) comes from its selector's `"type" "persona"` asset modifier, so a second persona uses its
+own `_persona_2` slots.
 Music packs are recognised by the folders under `soundevents/music` that exist in the game files (`Database.music_ids`).
 
 ## Files
