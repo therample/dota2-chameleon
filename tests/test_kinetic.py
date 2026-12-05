@@ -130,8 +130,8 @@ def build_game(sub: str):
         "scripts/npc/npc_heroes.txt": tp.HEROES.encode(),
         # the English tokens with the gem names; the RUSSIAN file overrides one item name
         "resource/localization/dota_english.txt":
-            tp.LOC.replace('"DOTA_Style_Golden" "Golden" } }',
-                           '"DOTA_Style_Golden" "Golden" ' + LOC_EXTRA + ' } }').encode(),
+            tp.LOC.replace('"DOTA_Item_Finch_Persona_2" "Finch Persona Two" } }',
+                           '"DOTA_Item_Finch_Persona_2" "Finch Persona Two" ' + LOC_EXTRA + ' } }').encode(),
         "resource/localization/dota_russian.txt":
             '"lang" { "Language" "Russian" "Tokens" { "DOTA_Item_Cool_Head" "Крутая шапка" '
             '"DOTA_Item_Prismatic_Ice" "Призма: лёд" } }'.encode("utf-8"),

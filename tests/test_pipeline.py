@@ -25,6 +25,7 @@ from chameleon.common import *            # noqa
 from chameleon.vpk_io import VPKReader, VPKBuilder
 from chameleon.database import SkinDatabase
 from chameleon.applier import SkinApplier
+from chameleon.slots import slot_title
 from chameleon.gameinfo import GameInfoManager, strip_patch
 
 HERO = "npc_dota_hero_sparrow"
@@ -154,6 +155,16 @@ def _items_game():
 
     "5301" { "name" "stock_head_default" "prefab" "default_item" "item_slot" "head" "model_player" "models/heroes/sparrow/head_stock.vmdl" "used_by_heroes" { "%(h)s" "1" } }
     "5302" { "name" "paid_head" "item_name" "#DOTA_Item_Paid_Head" "prefab" "wearable" "item_slot" "head" "model_player" "models/items/sparrow/cool/cool_alt.vmdl" "item_rarity" "rare" "used_by_heroes" { "%(h)s" "1" } }
+
+    "5305" { "name" "plain_sword" "item_name" "#DOTA_Item_Plain_Sword" "prefab" "wearable" "item_slot" "weapon" "model_player" "models/items/sparrow/plain.vmdl" "item_rarity" "rare" "used_by_heroes" { "%(h)s" "1" } }
+    "1301" { "name" "sparrow_persona_weapon_default" "prefab" "default_item" "item_slot" "weapon_persona_1" "model_player" "models/heroes/sparrow/persona_weapon_default.vmdl" "used_by_heroes" { "%(h)s" "1" } }
+    "1302" { "name" "sparrow_persona_head_default" "prefab" "default_item" "item_slot" "head_persona_1" "model_player" "models/heroes/sparrow/persona_head_default.vmdl" "used_by_heroes" { "%(h)s" "1" } }
+    "5310" { "name" "sparrow_persona_sword" "item_name" "#DOTA_Item_Sparrow_Persona_Sword" "prefab" "wearable" "item_slot" "weapon_persona_1" "model_player" "models/items/sparrow/persona_sword.vmdl" "item_rarity" "immortal" "used_by_heroes" { "%(h)s" "1" } }
+    "5311" { "name" "sparrow_persona_hood" "item_name" "#DOTA_Item_Sparrow_Persona_Hood" "prefab" "wearable" "item_slot" "head_persona_1" "model_player" "models/items/sparrow/persona_hood.vmdl" "item_rarity" "immortal" "used_by_heroes" { "%(h)s" "1" } }
+    "1303" { "name" "finch_persona2_weapon_default" "prefab" "default_item" "item_slot" "weapon_persona_2" "model_player" "models/heroes/finch/persona2_weapon_default.vmdl" "used_by_heroes" { "%(f)s" "1" } }
+    "5103" { "name" "finch_persona_2" "item_name" "#DOTA_Item_Finch_Persona_2" "prefab" "wearable" "item_slot" "persona_selector" "used_by_heroes" { "%(f)s" "1" }
+             "visuals" { "asset_modifier" { "type" "persona" "persona" "2" }
+                         "asset_modifier" { "type" "entity_model" "asset" "%(f)s" "modifier" "models/heroes/finch/persona2.vmdl" } } }
     "5303" { "name" "courier_glow" "item_name" "#DOTA_Item_Courier_Glow" "prefab" "courier_effect" "item_slot" "courier_effect"
              "visuals" { "asset_modifier" { "type" "particle_create" "modifier" "particles/econ/couriers/glow.vpcf" } } }
     "4001" { "name" "head_fx_a" "item_name" "#DOTA_Item_HeadFx" "prefab" "head_effect" "item_slot" "head_effect" "used_by_heroes" { "%(h)s" "1" }
@@ -191,7 +202,8 @@ def _items_game():
              "visuals" { "asset_modifier" { "type" "particle_create" "modifier" "particles/econ/fx/frost_a.vpcf" }
                          "asset_modifier" { "type" "particle_create" "modifier" "particles/econ/fx/frost_b.vpcf" } } }
     "5101" { "name" "sparrow_persona" "item_name" "#DOTA_Item_Sparrow_Persona" "prefab" "wearable" "item_slot" "persona_selector" "used_by_heroes" { "%(h)s" "1" }
-             "visuals" { "asset_modifier" { "type" "entity_model" "asset" "%(h)s" "modifier" "models/heroes/sparrow/persona.vmdl" }
+             "visuals" { "asset_modifier" { "type" "persona" "persona" "1" }
+                         "asset_modifier" { "type" "entity_model" "asset" "%(h)s" "modifier" "models/heroes/sparrow/persona.vmdl" }
                          "asset_modifier" { "type" "particle_create" "modifier" "particles/econ/persona/aura.vpcf" } } }
     "1201" { "name" "finch_persona_default" "prefab" "default_item" "item_slot" "persona_selector" "used_by_heroes" { "%(f)s" "1" } }
     "5102" { "name" "finch_persona_x" "item_name" "#DOTA_Item_Finch_Persona" "prefab" "persona_edition" "item_slot" "persona_selector" "used_by_heroes" { "%(f)s" "1" }
@@ -218,7 +230,7 @@ LOC = ('"lang" { "Language" "English" "Tokens" { "DOTA_Item_Cool_Head" "Cool Hea
        '"DOTA_Item_Funny_Taunt" "Funny Taunt" "DOTA_Item_Alt_Weapon" "Alt Weapon" "DOTA_Item_Head_Acc" "Head Accessory" '
        '"DOTA_Item_Misc" "Misc Thing" "DOTA_Item_Cool_Announcer" "Cool Announcer" "DOTA_Item_Snow_Weather" "Snow" '
        '"DOTA_Item_Rain_Weather" "Rain" "DOTA_Item_Finch_Blade" "Finch Blade" "DOTA_Item_Finch_Taunt" "Finch Taunt" '
-       '"DOTA_Item_Ghost_Effigy" "Ghost Effigy" "DOTA_Item_Stone_Ancient" "Stone Ancient" "DOTA_Item_Ember_Tormentor" "Ember Tormentor" "DOTA_Item_Noir_Filter" "Noir Filter" "DOTA_Item_Lut_Pack" "Lut Pack" "DOTA_Item_HeadFx" "Head Fx" "DOTA_Item_CourierFx" "Courier Fx" "DOTA_Item_DeathFx" "Death Fx" "DOTA_Item_MapFx" "Map Fx" "DOTA_Item_TeleFx" "Tele Fx" "DOTA_Item_BlinkFx" "Blink Fx" "DOTA_Item_KillFx" "Kill Fx" "DOTA_Item_StatueA" "Statue A" "DOTA_Item_PrismaticRed" "Prismatic Red" "DOTA_Item_EtherealGem" "Ethereal Gem" "DOTA_Item_Unrelated" "Unrelated Gem" "DOTA_Item_Victory" "Victory Gem" "DOTA_Item_IceRoshan" "Ice Roshan" "DOTA_Item_GoldCourier" "Gold Courier" "DOTA_Item_EpicPack" "Epic Music Pack" "DOTA_Item_MusicTreasure" "Music Treasure" "DOTA_Item_MusicBundle" "Music Bundle" "DOTA_Item_Frostbloom_Blade" "Frostbloom Blade" "DOTA_Item_Sparrow_Persona" "Sparrow Persona" "DOTA_Item_Finch_Persona" "Finch Persona" "DOTA_Item_Ti9_Pack" "TI9 Pack" "DOTA_Item_Dup" "Dup Item" "DOTA_Item_Paid_Head" "Paid Head" "DOTA_Item_Courier_Glow" "Courier Glow" "DOTA_Item_Odd_Slot" "Odd Slot" "DOTA_Item_Tail" "Tail Thing" "DOTA_Item_Bird_Creeps" "Bird Creeps" "DOTA_Item_Crow_Towers" "Crow Towers" "DOTA_Item_Sun_Towers" "Sun Towers" "DOTA_Item_Hydra_Cursor" "Hydra Cursor" "DOTA_Item_Midnight_Hud" "Midnight HUD" "DOTA_Item_Diretide_Streak" "Diretide Streak" "DOTA_Item_Odd_Announcer" "Odd Announcer" "DOTA_Item_Odd_MegaKills" "Odd Mega-Kills" "DOTA_Item_Styled_Head" "Styled Head" "DOTA_Style_Base" "Classic" "DOTA_Style_Golden" "Golden" } }')
+       '"DOTA_Item_Ghost_Effigy" "Ghost Effigy" "DOTA_Item_Stone_Ancient" "Stone Ancient" "DOTA_Item_Ember_Tormentor" "Ember Tormentor" "DOTA_Item_Noir_Filter" "Noir Filter" "DOTA_Item_Lut_Pack" "Lut Pack" "DOTA_Item_HeadFx" "Head Fx" "DOTA_Item_CourierFx" "Courier Fx" "DOTA_Item_DeathFx" "Death Fx" "DOTA_Item_MapFx" "Map Fx" "DOTA_Item_TeleFx" "Tele Fx" "DOTA_Item_BlinkFx" "Blink Fx" "DOTA_Item_KillFx" "Kill Fx" "DOTA_Item_StatueA" "Statue A" "DOTA_Item_PrismaticRed" "Prismatic Red" "DOTA_Item_EtherealGem" "Ethereal Gem" "DOTA_Item_Unrelated" "Unrelated Gem" "DOTA_Item_Victory" "Victory Gem" "DOTA_Item_IceRoshan" "Ice Roshan" "DOTA_Item_GoldCourier" "Gold Courier" "DOTA_Item_EpicPack" "Epic Music Pack" "DOTA_Item_MusicTreasure" "Music Treasure" "DOTA_Item_MusicBundle" "Music Bundle" "DOTA_Item_Frostbloom_Blade" "Frostbloom Blade" "DOTA_Item_Sparrow_Persona" "Sparrow Persona" "DOTA_Item_Finch_Persona" "Finch Persona" "DOTA_Item_Ti9_Pack" "TI9 Pack" "DOTA_Item_Dup" "Dup Item" "DOTA_Item_Paid_Head" "Paid Head" "DOTA_Item_Courier_Glow" "Courier Glow" "DOTA_Item_Odd_Slot" "Odd Slot" "DOTA_Item_Tail" "Tail Thing" "DOTA_Item_Bird_Creeps" "Bird Creeps" "DOTA_Item_Crow_Towers" "Crow Towers" "DOTA_Item_Sun_Towers" "Sun Towers" "DOTA_Item_Hydra_Cursor" "Hydra Cursor" "DOTA_Item_Midnight_Hud" "Midnight HUD" "DOTA_Item_Diretide_Streak" "Diretide Streak" "DOTA_Item_Odd_Announcer" "Odd Announcer" "DOTA_Item_Odd_MegaKills" "Odd Mega-Kills" "DOTA_Item_Styled_Head" "Styled Head" "DOTA_Style_Base" "Classic" "DOTA_Style_Golden" "Golden" "DOTA_Item_Plain_Sword" "Plain Sword" "DOTA_Item_Sparrow_Persona_Sword" "Persona Sword" "DOTA_Item_Sparrow_Persona_Hood" "Persona Hood" "DOTA_Item_Finch_Persona_2" "Finch Persona Two" } }')
 LOC_RU = '"lang" { "Language" "Russian" "Tokens" { "DOTA_Item_Cool_Head" "Крутая шапка" } }'
 
 
@@ -496,9 +508,10 @@ class PipelineTest(unittest.TestCase):
         cat = self.db.get_hero_catalog(HERO)
         slots = {s["slot"]: [i.name for i in s["items"]] for s in cat["slots"]}
         self.assertEqual({k: sorted(v) for k, v in slots.items()}, {k: sorted(v) for k, v in {"head": ["cool_head", "styled_head", "paid_head", "dup_name", "dup_name #5203"], "weapon_alt": ["alt_weapon", "frostbloom_blade"],
-                                 "head_accessory": ["head_acc_item"], "misc": ["misc_item"]}.items()})
+                                 "head_accessory": ["head_acc_item"], "misc": ["misc_item"], "weapon": ["plain_sword"],
+                                 "weapon_persona_1": ["sparrow_persona_sword"], "head_persona_1": ["sparrow_persona_hood"]}.items()})
         order = [s["slot"] for s in cat["slots"]]
-        self.assertEqual(order, ["head", "misc", "head_accessory", "weapon_alt"])    # canonical slots first
+        self.assertEqual(order, ["weapon", "head", "misc", "head_accessory", "head_persona_1", "weapon_alt", "weapon_persona_1"])    # canonical slots first, persona slots after
         self.assertEqual([i.name for i in cat["arcanas"]], ["arcana_weapon"])
         self.assertEqual(cat["taunts"], [])                                        # taunts are not offered any more
         self.assertNotIn("hud_skin_slot", slots)
@@ -2210,3 +2223,101 @@ class PersonaSetTest(unittest.TestCase):
         self.addCleanup(a.restore)
         self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
         self.assertEqual(len(a.active_overrides), 1)
+
+
+class PersonaPartsTest(unittest.TestCase):
+    """A persona's parts are separate items in the hero's persona slots (weapon_persona_1 ...),
+    each with its own DEFAULT item - the layout every real persona uses (Pudge, Anti-Mage,
+    the Automatons: 'Pudge Persona Weapon' #696 and friends). While a persona is on, a pick for
+    a base slot lands on the persona's default part for it; a part picked directly overrides
+    that same default; the parts a persona brings with it step aside for the user's own pick."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.game = build_fake_dota(Path(_TMP) / "persona_parts")
+        cls.db = SkinDatabase(cls.game)
+        assert cls.db.initialize()
+
+    def ap(self, **cfg):
+        a = SkinApplier(self.game, self.db, dict({"pack_resources": True}, **cfg))
+        self.addCleanup(a.restore)
+        return a
+
+    def items(self, a):
+        import vpk
+        return _items_of(vpk.open(str(a.mod_dir / "pak01_dir.vpk")))
+
+    def test_parts_are_slot_items_not_personas_and_their_group_says_so(self):
+        cat = self.db.get_hero_catalog(HERO)
+        self.assertNotIn("sparrow_persona_sword", [i.name for i in cat["personas"]])
+        groups = {g["slot"]: [i.name for i in g["items"]] for g in cat["slots"]}
+        self.assertIn("sparrow_persona_sword", groups.get("weapon_persona_1", []))
+        self.assertIn("sparrow_persona_hood", groups.get("head_persona_1", []))
+        self.assertEqual(slot_title("weapon_persona_1"), "Weapon (persona)")
+        self.assertEqual(slot_title("head_persona_2"), "Head (persona 2)")
+        self.assertEqual(slot_title("weapon"), "Weapon")
+
+    def test_a_part_picked_directly_overrides_the_personas_default_part(self):
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona_sword"))
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        self.assertIn("persona_sword.vmdl", str(it["1301"]))          # the persona's default part rewritten
+        self.assertNotIn("persona_sword.vmdl", str(it["1001"]))       # the stock weapon untouched
+
+    def test_a_base_slot_pick_lands_on_the_personas_default_part(self):
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        self.assertTrue(a.apply_hero_skin(HERO, "cool_head"))          # a regular head item, base slot
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        self.assertIn("cool.vmdl", str(it["1302"]))                    # head_persona_1's default got it
+        self.assertNotIn("cool.vmdl", str(it["1002"]))                 # the stock head default did not
+        rep = [r for r in a.last_report["overrides"] if r["item"] == "cool_head"][0]
+        self.assertEqual(rep["targets"], ["1302"])
+        self.assertIn("persona", rep.get("note", ""))
+
+    def test_the_personas_own_part_steps_aside_for_a_base_pick(self):
+        self.db.item_sets = {"sparrow_set": ["sparrow_persona", "sparrow_persona_sword"]}
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        self.assertEqual(a.active_overrides.get(f"hero::{HERO}::weapon_persona_1"), "sparrow_persona_sword")
+        self.assertTrue(a.apply_hero_skin(HERO, "plain_sword"))        # the user's own weapon pick
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        self.assertIn("plain.vmdl", str(it["1301"]))                   # the pick owns the default part
+        self.assertNotIn("persona_sword.vmdl", str(it["1301"]))        # the set part is not what is worn
+        self.assertNotIn("plain.vmdl", str(it["1001"]))                # the stock weapon untouched
+        stepped = [r for r in a.last_report["overrides"] if r["item"] == "sparrow_persona_sword"]
+        self.assertTrue(stepped and "stepped aside" in stepped[0].get("note", ""), stepped)
+
+    def test_set_parts_land_in_their_persona_slots_not_the_base_ones(self):
+        self.db.item_sets = {"sparrow_set": ["sparrow_persona", "sparrow_persona_hood"]}
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(HERO, "sparrow_persona"))
+        self.assertEqual(a.active_overrides.get(f"hero::{HERO}::head_persona_1"), "sparrow_persona_hood")
+        self.assertIsNone(a.active_overrides.get(f"hero::{HERO}::head"))   # the base head stays free
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        self.assertIn("persona_hood.vmdl", str(it["1302"]))
+
+    def test_persona_two_redirects_to_its_own_part_slots(self):
+        a = self.ap()
+        self.assertEqual(self.db.persona_number("sparrow_persona"), 1)
+        self.assertEqual(self.db.persona_number("finch_persona_2"), 2)
+        self.assertTrue(a.apply_hero_skin(FINCH, "finch_persona_2"))
+        self.assertTrue(a.apply_hero_skin(FINCH, "finch_blade"))       # a plain weapon pick
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        self.assertIn("blade.vmdl", str(it["1303"]))                   # weapon_persona_2's default part
+        self.assertNotIn("blade.vmdl", str(it["1101"]))                # the offhand fallback untouched
+
+    def test_without_a_persona_the_pick_stays_on_the_stock_default(self):
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(HERO, "cool_head"))
+        self.assertTrue(a.commit())
+        it = self.items(a)
+        rep = [r for r in a.last_report["overrides"] if r["item"] == "cool_head"][0]
+        self.assertEqual(rep["targets"], ["1002", "5301"])        # the stock head defaults (both of them), as always
+        self.assertNotIn("cool.vmdl", str(it["1302"]))             # the persona's default part untouched

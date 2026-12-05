@@ -73,7 +73,9 @@ class QtSmoke(unittest.TestCase):
     def test_catalog_and_counts_through_bridge(self):
         H = self.tp.HERO
         cat = json.loads(self.bridge.get_hero_catalog(H))
-        self.assertEqual([s["slot"] for s in cat["slots"]], ["head", "misc", "head_accessory", "weapon_alt"])
+        # canonical slots first, persona slots after (16.0.4 persona parts; same order as test_pipeline)
+        self.assertEqual([s["slot"] for s in cat["slots"]],
+                         ["weapon", "head", "misc", "head_accessory", "head_persona_1", "weapon_alt", "weapon_persona_1"])
         self.assertEqual(len(cat["arcanas"]), 1)
         self.bridge.apply_skin("heroes", H, "cool_head", "")
         self.bridge.apply_skin("heroes", H, "alt_weapon", "")

@@ -232,7 +232,7 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   ok(calls.some(c => c[0] === 'rpc_state' && c[1] === 'settings'), 'the page tells Discord status where you are (settings)');
   seg('icfield', 'auto'); await sleep(80);
   seg('icsource', 'game'); await sleep(80);
-  click(d.querySelector('[data-id="iccast"]')); await sleep(80);
+  ok(!d.querySelector('[data-id="iccast"]'), 'the tinted-hero-pictures switch is gone (the fix is always on)');
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_field' && c[2] === 'auto'), 'icon field choice is sent to the backend');
   ok(calls.some(c => c[0] === 'set_option' && c[1] === 'icon_source' && c[2] === 'game'), 'icon source choice is sent to the backend');
   ok(!d.querySelector('[data-act="iccheck"]') && !d.getElementById('icrep'), 'the icon check is gone from Settings');
