@@ -271,7 +271,7 @@ class _Hub(QObject):
         self.paths: Dict[str, str] = {}
         self.replies: List[QNetworkReply] = []
         self.source = "auto"
-        self.cast = False
+        self.cast = True                 # the tinted-picture fix is part of the decoder now, always on
         self.item_source = "auto"
         self.web_names: Dict[str, str] = {}
         self.web = _WebFetch(self)
@@ -406,8 +406,10 @@ class IconManager:
         return cls.hub
 
     @classmethod
-    def configure(cls, source: str = "auto", cast: bool = False, item_source: str = "game") -> bool:
-        """Apply the icon settings. Returns True when they changed (the page must re-request its icons)."""
+    def configure(cls, source: str = "auto", cast: bool = True, item_source: str = "game") -> bool:
+        """Apply the icon settings. Returns True when they changed (the page must re-request its icons).
+        The tinted-picture fix (cast) has no setting any more: it is always on; the parameter stays
+        so tests and callers can state it."""
         hub = cls._hub()
         source = source if source in ("auto", "game", "cdn") else "auto"
         item_source = item_source if item_source in ("game", "web", "auto") else "game"

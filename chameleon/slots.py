@@ -1,5 +1,8 @@
+import re
+
 from .common import *
-from .itemdef import resolve_prefabs, family_fallback, looks_like_loadout_slot
+from .itemdef import (resolve_prefabs, family_fallback, looks_like_loadout_slot,
+                      is_persona_part_slot)
 
 # ==============================================================================
 # SLOT RESOLVER
@@ -26,7 +29,14 @@ _FALLBACK = {"offhand": "offhand_weapon", "shoulders": "shoulder", "hands": "glo
 
 
 def slot_title(slot: str) -> str:
-    return slot.replace("_", " ").strip().capitalize()
+    """'weapon' -> 'Weapon'. A persona part slot keeps its own title, so the hero's two loadouts
+    (the base one and the persona's) never read as the same thing."""
+    s = str(slot).replace("_", " ").strip().capitalize()
+    m = re.match(r"^(.*) persona (\d+)$", s)
+    if m:
+        base = (m.group(1) or "part").strip()
+        return f"{base} (persona)" if m.group(2) == "1" else f"{base} (persona {m.group(2)})"
+    return s
 
 
 def slot_sort_key(slot: str):
@@ -68,6 +78,20 @@ class DynamicSlotResolver:
 
     def get_default_ids(self, hero_name: str, slot: str) -> List[str]:
         return list(self.hero_slots.get(hero_name, {}).get(slot, []))
+
+    def persona_slot_ids(self, hero_name: str, slot: str, persona_no: int = 1):
+        """(default item ids, slot) of the persona counterpart of a base loadout slot: 'weapon'
+        while persona 1 is on becomes 'weapon_persona_1' - the slot whose default item is the
+        persona's own part for it. None when the hero's persona has no such part (nothing to
+        redirect a pick to)."""
+        if not slot or slot == "persona_selector" or is_persona_part_slot(slot):
+            return None
+        have = self.hero_slots.get(hero_name) or {}
+        no = max(1, int(persona_no or 1))
+        for cand in (f"{slot}_persona_{no}", f"{slot}_persona_1", f"{slot}_persona_2"):
+            if have.get(cand):
+                return list(have[cand]), cand
+        return None
 
     def loadout_slots(self, hero_name: str) -> List[str]:
         slots = [s for s in self.hero_slots.get(hero_name, {}) if s not in NON_LOADOUT_SLOTS]

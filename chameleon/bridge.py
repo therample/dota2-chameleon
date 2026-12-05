@@ -777,20 +777,21 @@ class ChameleonBridge(QObject):
                    "language": {"en", "ru"}, "item_language": None, "patch_signatures": {"true", "false"},
                    "particle_swap": {"off", "hero", "all"},
                    "icon_field": {"inventory", "auto", "preview"}, "icon_source": {"auto", "game", "cdn"},
-                   "icon_fix_cast": {"true", "false"}, "default_mode": {"auto", "replace", "create"},
+                   "default_mode": {"auto", "replace", "create"},
                    "check_updates": {"true", "false"}, "show_rarity_colors": {"true", "false"}, "icon_item_source": {"game", "web", "auto"},   "discord_rpc": {"true", "false"}, "stock_models": {"true", "false"}, "effect_mode": {"slot", "hero", "both"}, "ui_density": {"s", "m", "l"},
                    "auto_reapply": {"true", "false"}}
         if key not in allowed or (allowed[key] is not None and value not in allowed[key]):
             return
         if key == "item_language" and not re.fullmatch(r"[a-z_]{3,20}", value or ""):
             return
-        self.config[key] = (value == "true") if key in ("patch_hero_model", "patch_signatures", "icon_fix_cast", "discord_rpc", "stock_models", "check_updates", "show_rarity_colors", "auto_reapply") else value
+        self.config[key] = (value == "true") if key in ("patch_hero_model", "patch_signatures", "discord_rpc", "stock_models", "check_updates", "show_rarity_colors", "auto_reapply") else value
         if key == "discord_rpc":
             self.rpc.configure(self.config.get("discord_rpc", True), self.config.get("language", "en"))
         if key == "language":
             self.rpc.lang = value if value in ("en", "ru") else "en"
-        if key in ("icon_source", "icon_fix_cast", "icon_item_source"):
-            IconManager.configure(self.config.get("icon_source", "auto"), self.config.get("icon_fix_cast", False), self.config.get("icon_item_source", "auto"))
+        if key in ("icon_source", "icon_item_source"):
+            # the tinted-picture fix is always on: it is part of the decoder, not a choice
+            IconManager.configure(self.config.get("icon_source", "auto"), True, self.config.get("icon_item_source", "auto"))
         if key == "patch_signatures" and self.applier:
             self.applier.gameinfo.sign = (value == "true")
         if self.window:

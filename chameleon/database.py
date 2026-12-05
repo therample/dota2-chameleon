@@ -1,7 +1,7 @@
 from .common import *
 from .itemdef import resolve_prefabs, flatten_style, style_ids, modifiers_by_type
 from .slots import NON_LOADOUT_SLOTS, slot_sort_key, slot_title
-from .itemdef import looks_like_loadout_slot, is_modifier_key
+from .itemdef import looks_like_loadout_slot, is_modifier_key, is_persona_part_slot
 from .kv import kv_base
 from .vpk_io import *
 from .kv import *
@@ -981,9 +981,23 @@ class SkinDatabase:
                     continue
                 if hero not in ((it.raw_item_data or {}).get("used_by_heroes") or {}) and it.used_by_hero != hero:
                     continue
-                if looks_like_loadout_slot(it.item_slot) and not self._not_a_skin(it) and not self._is_taunt(it):
+                if (looks_like_loadout_slot(it.item_slot) or is_persona_part_slot(it.item_slot)) and not self._not_a_skin(it) and not self._is_taunt(it):
                     out.append(n)
         return out
+
+    def persona_number(self, item_name: str) -> int:
+        """Which persona of the hero this selector turns on (1, 2 ...). The persona asset modifier
+        carries the number ("type" "persona" / "persona" "1"); anything unreadable means the first
+        persona - which is also the only one the game currently ships."""
+        it = self.items.get(item_name)
+        vis = ((getattr(it, "raw_item_data", None) or {}).get("visuals") or {}) if it else {}
+        for mod in kv_children(vis, "asset_modifier"):
+            if isinstance(mod, dict) and str(mod.get("type", "")).lower() == "persona":
+                try:
+                    return max(1, int(str(mod.get("persona", "1") or "1")))
+                except ValueError:
+                    return 1
+        return 1
 
     def _not_a_skin(self, item: SkinItem) -> bool:
         raw = item.raw_item_data or {}
@@ -1007,9 +1021,13 @@ class SkinDatabase:
 
     @staticmethod
     def _persona_like(raw: dict, prefab: str, slot: str) -> bool:
-        """Personas are not always prefab "persona": also by slot, type, name token or a persona modifier. Hero items only."""
+        """Personas are not always prefab "persona": also by slot, type, name token or a persona modifier. Hero items only.
+        A persona PART slot (weapon_persona_1) is never a persona: the item there swaps one part
+        of a persona that is already on - it belongs in the hero's slots, not among the personas."""
         if not (isinstance(raw.get("used_by_heroes"), dict) and raw.get("used_by_heroes")):
             return False
+        if is_persona_part_slot(slot):
+            return False                      # a part of a persona, whatever its name or prefab says
         typ = str(raw.get("item_type_name", "")).lower()
         if "persona" in prefab or "persona" in str(slot).lower() or "persona" in typ:
             return "default" not in prefab

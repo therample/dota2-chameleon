@@ -124,7 +124,10 @@ class SkinApplier:
         return True
 
     def _put_persona_parts(self, hero: str, persona_name: str, persona_key: str):
-        """A persona made of several items: its other parts go on the hero together with the selector (and leave with it)."""
+        """A persona made of several items: its other parts go on the hero together with the selector (and leave with it).
+        A part's own slot ('weapon_persona_1' ...) is where the game swaps it, so that is where it is put.
+        The selector's persona number is remembered: picks for base slots are redirected to the
+        persona's part slots while this persona is on."""
         self._drop_persona_parts(hero)
         mine = self._targets(persona_key)
         keys = []
@@ -138,8 +141,9 @@ class SkinApplier:
                 continue                                  # never over the selector or over something the user picked
             self.active_overrides[k] = n
             keys.append(k)
-        if keys:
-            self.persona_parts[hero] = {"persona": persona_key, "keys": keys, "items": {k: self.active_overrides[k] for k in keys}}
+        self.persona_parts[hero] = {"persona": persona_key, "keys": keys,
+                                    "items": {k: self.active_overrides[k] for k in keys},
+                                    "number": self.database.persona_number(persona_name)}
 
     def _drop_persona_parts(self, hero: str):
         info = self.persona_parts.pop(hero, None)
@@ -622,6 +626,25 @@ class SkinApplier:
         courier_ids: List[str] = []
         resolver = self.database.slot_resolver
 
+        # A persona renders its OWN slots (weapon_persona_1 ...), not the hero's base ones: while
+        # one is on, a pick for a base slot (weapon, head ...) is written over the persona's
+        # DEFAULT PART for that slot instead of the stock default. Mapped up front so the parts
+        # the persona brought with it can step aside for the user's own pick of the same slot.
+        claim: Dict[str, Dict[str, str]] = {}      # hero -> {persona part slot -> base slot key}
+        for key in list(self.active_overrides):
+            p = key.split("::")
+            if p[0] not in ("hero", "bugged") or len(p) < 3 or key in self.disabled:
+                continue
+            hero, slot = p[1], p[2]
+            if slot in (CARRIER_SLOT, "persona_selector") or is_persona_part_slot(slot):
+                continue
+            info = self.persona_parts.get(hero)
+            if not info:
+                continue
+            hit = resolver.persona_slot_ids(hero, slot, info.get("number", 1))
+            if hit:
+                claim.setdefault(hero, {})[hit[1]] = key
+
         def record(key, item_name, ids, src, hero=None, extra=None):
             vis = src.get("visuals", {})
             short = hero.replace("npc_dota_hero_", "") if hero else None
@@ -685,10 +708,25 @@ class SkinApplier:
                     resolved = resolver.resolve_slot(hero, slot) or slot
                     ids, used = resolver.targets_for(hero, resolved)
                 note = ""
+                pinfo = self.persona_parts.get(hero) or {}
+                if is_persona_part_slot(slot):
+                    # a part the persona brought along steps aside when the user picked a replacement
+                    # for the same base slot: both would rewrite the same default part item
+                    if key in (pinfo.get("items") or {}) and slot in (claim.get(hero) or {}):
+                        base = slot.rsplit("_persona_", 1)[0]
+                        record(key, item_name, [], src, hero, {"hero_model": hero_models.get(hero, "")})
+                        report[-1]["note"] = f"stepped aside: the pick in '{base}' replaces this part"
+                        continue
+                elif pinfo and ids and slot != "persona_selector":
+                    # a persona is on: the pick lands on the persona's default part for this slot
+                    hit = resolver.persona_slot_ids(hero, slot, pinfo.get("number", 1))
+                    if hit:
+                        ids, used = hit
+                        note = f"persona on: written over the persona's default part '{used}'"
                 if ids:
                     for iid in ids:
                         items[iid] = self._override_item(items[iid], src, True)
-                    if used != slot and slot != CARRIER_SLOT:
+                    if used != slot and slot != CARRIER_SLOT and not note:
                         note = f"hero has no '{slot}' default - applied through its '{used}' default item"
                 else:
                     # no default item for this slot: attach the item's effects/animations/model swap to the hero's

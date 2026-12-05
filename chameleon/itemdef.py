@@ -20,6 +20,18 @@ from .kv import DUP_SEP, kv_base, kv_set_unique
 
 _MOD_KEY = re.compile(r"^asset_modifier\d*$")
 
+# A persona part slot: 'weapon_persona_1', 'head_persona_2' ... - one swappable part of a
+# persona that is already on. The game gives every persona its own copy of the hero's slots
+# (DOTASlotType_t: weapon_persona_1 = 40 ... persona_selector = 116), and an item equipped
+# there overrides the persona's own look for that part (npc_heroes.txt: "persona_selector
+# should be after persona item slots, so that those item slots can override its asset
+# modifiers"). It is NOT a persona of its own - the persona selector is.
+_PERSONA_PART_SLOT = re.compile(r"^[a-z0-9_]+_persona_\d+$")
+
+
+def is_persona_part_slot(slot: str) -> bool:
+    return bool(_PERSONA_PART_SLOT.match(str(slot or "").lower().strip()))
+
 
 def is_modifier_key(key) -> bool:
     """`asset_modifier` (repeated) and the older numbered form `asset_modifier0`, `asset_modifier1` ..."""
@@ -198,8 +210,11 @@ NOT_LOADOUT_TOKENS = ("hud", "cursor", "courier", "ward", "announcer", "music", 
 
 
 def looks_like_loadout_slot(slot: str) -> bool:
-    """Any non-empty slot name that is not one of the known non-loadout kinds counts (never hide a real hero slot)."""
+    """Any non-empty slot name that is not one of the known non-loadout kinds counts (never hide a real hero slot).
+    A persona part slot counts as a loadout slot too: it is a real slot - the loadout the persona wears."""
     s = str(slot).lower().strip()
+    if is_persona_part_slot(s):
+        return True                      # 'weapon_persona_1' is a loadout slot despite the word 'persona'
     return bool(s) and not any(t in s for t in NOT_LOADOUT_TOKENS)
 
 
