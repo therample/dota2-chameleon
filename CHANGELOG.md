@@ -1,5 +1,152 @@
 # Changelog
 
+## 16.0.6
+
+The Telegram banner keeps the real logo but drops the show.
+
+### Changed
+- **The Telegram banner is a quiet card again.** It is built from the same recipe as every other
+  card in the app (panel gradient, hairline border, 12px radius, the soft shadow the stats wear),
+  and the round Telegram-blue badge with the white plane is its only accent. The handle pill is an
+  ordinary chip that hints blue on hover; the card lifts a pixel and its border picks up a faint
+  blue tint - that is the whole hover.
+- **Nothing moves on its own anymore.** The light sweep, the online-dot ping, the drifting flight
+  paths and the ghost plane are gone: after the one fadeIn the card is completely still.
+
+## 16.0.5
+
+The Telegram banner gets the real logo and a proper card design.
+
+### Changed
+- **The Telegram banner wears the real logo.** The generic stroke paper plane is replaced by the
+  actual Telegram mark: a filled white plane, optically centered and sized like the official logo,
+  on a round Telegram-blue badge with a glossy top light - plus a green "online" dot with a soft
+  ping, the way messengers show a live channel.
+- **The card is calmer and richer at once.** Behind the handle, three thin flight-path curves
+  drift slightly on hover (a tiny ghost plane flies the topmost one), and a slow light sweep runs
+  across the glass every few seconds. The @chameleontool pill is frosted glass with a blue border
+  and fills with Telegram blue when you point at the card; the plane leans forward and the arrow
+  slides right at the same time. Still one click to t.me/chameleontool, still a real keyboard-
+  focusable button with a focus ring.
+
+## 16.0.4
+
+Persona parts: the game gives every persona its own slots, and picks now land where the
+persona actually reads them. The tinted-pictures setting is gone - the fix just always runs.
+The empty states and the Telegram banner are proper design now, and the version number is the
+same in every file again.
+
+### Added
+- **Persona parts.** A persona is not one big item: the game gives it its own copy of the hero's
+  slots (`weapon_persona_1`, `head_persona_1` ... - DOTASlotType_t 40-77), each with a DEFAULT
+  part item (`Pudge Persona Weapon` #696 and friends), and an item equipped in such a slot
+  overrides the persona's own look for that part (npc_heroes.txt: "persona_selector should be
+  after persona item slots, so that those item slots can override its asset modifiers").
+  - While a persona is on, a pick for a base slot (a regular sword for `weapon`) is written
+    over the persona's DEFAULT PART for that slot instead of the stock default the persona
+    never renders - find what the default part of the slot is called, rewrite it with the
+    chosen item. Without a persona, picks keep going to the stock defaults exactly as before.
+  - Persona part items (The Toy Butcher's `Velveteen Vanquisher - Weapon`, the Invoker Kid's
+    parts, the Automaton pieces) are now slot items of the hero's `Weapon (persona)` groups,
+    not entries in the Personas row; picking one overrides that slot's default part directly.
+  - The parts a persona brings with it (its set) land in their persona slots, and step aside
+    for the user's own pick of the same slot - never over it.
+  - The persona's number is read from its selector (`"type" "persona" "persona" "1"`), so a
+    hero's second persona redirects to its own `_persona_2` slots.
+
+### Changed
+- **Empty states are cards now, not bare grey lines.** "Nothing found" (the hero grid, a hero's page
+  and the catalog searches) shows a search icon in a soft circle, a bold title and a hint - try another
+  spelling or clear the search and the filters. "Nothing available for this hero" explains that swappable
+  items appear as Dota adds new cosmetics; the catalog's "nothing in your game files" hint and the
+  favorites placeholder got the same look.
+- **The Telegram channel is a banner now.** The old news line - small grey text inside the home banner -
+  is replaced by a proper card right under it: a Telegram-blue badge with a paper plane, "News and updates",
+  a one-line hint and a bright @chameleontool pill. The whole card is a link to t.me/chameleontool.
+- **The new-version pill** ("a Chameleon update is out") got a download icon, a friendlier sentence
+  and a soft glow, so it is easier to notice. It also stopped sitting right on the page title, and now
+  follows the interface language even when the update answer arrives before the language is loaded.
+
+### Fixed
+- **The version number is the same in every file again.** The previous build shipped three different
+  numbers at once (the window title said 16.0.3, the title-bar placeholder 16.0.1, the package 16.1.0);
+  the `version` file, the app, pyproject and both READMEs now all say 16.0.4.
+
+### Removed
+- **The "Fix tinted hero pictures" setting.** The tinted-picture fix is part of the decoder
+  since 16.0.3 and has no reason to be optional: the switch is gone and the fix always runs.
+
+## 16.0.3
+
+The green and dark-yellow stragglers: the last icons the previous detectors misjudged.
+
+### Fixed
+- **Icons that came out green or dark yellow.** Both are the same bug - a YCoCg texture decoded
+  without its conversion undone (the raw channels read olive/dark-yellow, or outright green when
+  the original artwork is green-heavy). The pixel-level detector was rebuilt around three
+  signatures a real YCoCg texture cannot hide: the scale byte in the blue channel (a multiple of
+  8, or 5-to-8-bit replicated once DXT's RGB565 rounding has been over it - the old test only
+  accepted multiples of 8 and lost every scale above 4), the brightness picture in alpha, and a
+  round trip that must come back a real in-range picture - glow and gradient artwork that wears
+  the first two signatures fails the third, so a real icon is never converted by mistake.
+  Measured on 61 real YCoCg textures and 3769 real game icons: 60/61 caught (the last one by its
+  edit info), zero icons converted wrongly.
+- The metadata look also accepts the algorithm name as raw bytes anywhere in the file, so an edit
+  info stored the newer RED2/KV3 way - whose structure is not walkable - still gets caught when
+  its string heap survived; and the pixel look now backs the metadata up for RGBA8888, BGRA8888
+  and BC7 textures too, the way ValveResourceFormat undoes the conversion for every format.
+- Icon cache bumped again (v9): pictures decoded by 16.0.2 are not reused.
+
+## 16.0.2
+
+One more release for the pictures: the icons that were still coming out yellow.
+
+### Fixed
+- **Yellow icons are pictures now.** A YCoCg texture that the previous fix did not recognise - because its
+  edit info names the conversion with other words around the algorithm's name, or sits after the pixels, or
+  is broken outright - still decoded without the conversion being undone, which is exactly the olive/yellow
+  garbage look. The conversion is now found three ways: the edit info's SpecialDependencies are parsed the
+  way ValveResourceFormat reads them (any spelling, anywhere in the file); the algorithm's name is searched
+  as bytes when the edit info is too broken to walk; and as the last resort the pixels themselves are
+  examined - blue holding only the scale byte (a handful of values, all multiples of 8, all dim), alpha
+  holding the brightness, red/green pivoting around 128. Measured against the game's own icons and against
+  gold, courier, ward and glow artwork: the signature never fires on a real picture.
+- The YCoCg undo also runs for RGBA8888 / BGRA8888 / BC7 textures that name the conversion, not only DXT5
+  (ValveResourceFormat applies it whatever the format), and BC7 pictures now take the same display-rect
+  crop every other format takes.
+- The item picture cache from 16.0.1 is not reused (the detection is not the same), so a yellow picture
+  cannot survive the update.
+
+## 16.0.1
+
+A bug-fix release for the three things that were still wrong with the pictures and the window.
+
+### Fixed
+- **Catalog icons no longer come out grey.** The YCoCg undo read the red and blue channels of a decoded
+  texture in each other's place, so every DXT5 icon the compiler had colour-converted (announcer packs, effects,
+  many couriers and wards) lost its colour and showed as a washed-out grey version of itself. The channels now
+  follow ValveResourceFormat's layout (Co in red, Cg in green, the scale in blue, the brightness in alpha), and the
+  conversion is only applied when the file's own compiler steps name "Image YCoCg Conversion" - matched whole, not
+  by a fragment.
+- **Packed (LZ4/zstd) textures decode again.** The compressed mip sizes live in extra data type 4
+  (COMPRESSED_MIP_SIZE); the code read type 3, which is METADATA - so a packed texture's sizes were never found
+  (its compressed bytes were read as pixels: noise) and a texture with METADATA could break the header parse
+  outright (no icon at all). The sizes are now indexed by mip level the way the format defines, zstd-packed mips
+  are decompressed too, and mip 0 is found by walking the mip chain instead of guessing from the end of the file.
+- **Web icons load instead of feeling dead.** The market's old JSON search endpoint is gone (404 to everything),
+  so the first ask of every item was a wasted second; the plan now starts at the item's own listing page. The
+  pause between asks is 700 ms for the market's rate-limited pages and 120 ms for the picture CDN (which has no
+  such limit) - a grid of icons fills several times faster. Hero portraits in *Steam only* mode now fall back to
+  the game's own files when the CDN cannot be reached, instead of showing nothing.
+- **The window no longer flickers or shows garbage.** The transparent web page over a translucent frameless
+  window is the classic QtWebEngine artefact: on many Windows drivers the page's alpha channel comes back with
+  junk, and random blocks flash or show whatever is behind the window. The window and the page are now opaque
+  (the same near-black tone), which also calms resizing. The build-progress bar no longer animates while it is
+  hidden, and the hero banner's moving sheen and the titlebar's pulsing logo are gone (they never stopped
+  repainting).
+- The item picture cache from an earlier version is not reused after these changes (the decoder is not the same),
+  so grey or noisy pictures cannot survive the update.
+
 ## 16.0.0
 
 Everything since 15.6 in one release: gem colours and kinetics, real announcer and cursor replacement, a menu background that follows
