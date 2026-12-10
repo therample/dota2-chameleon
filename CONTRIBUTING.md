@@ -10,8 +10,6 @@ cd tests/ui && npm install && cd ../..          # only for the UI test
 python -W ignore -m unittest discover -s tests -v
 ```
 
-CI (`.github/workflows/tests.yml`) runs the same suite on every push and pull request.
-
 ## Ground rules
 1. **Every fix needs a test.** The tests build a *synthetic* Dota install (`tests/test_pipeline.py::build_fake_dota`);
    add the item / file shape that exposed your bug and assert on the generated `pak01_dir.vpk`.
