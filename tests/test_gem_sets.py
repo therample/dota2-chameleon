@@ -115,7 +115,7 @@ class HeroSetsTest(unittest.TestCase):
         self.assertEqual(P.hero_sets("terrorblade"),
                          ["terrorblade-arcana", "terrorblade-span", "terrorblade-scythes"])
         self.assertEqual(P.hero_sets("techies"), ["techies-arcana"])
-        self.assertEqual(P.hero_sets("razor"), ["razor-crest"])
+        self.assertEqual(P.hero_sets("razor"), [])   # colouring only where a gem really tints - TB and Techies
         self.assertEqual(P.hero_sets("crystal_maiden"), [])
         self.assertEqual(P.hero_sets(""), [])
 

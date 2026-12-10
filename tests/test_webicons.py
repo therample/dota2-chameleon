@@ -51,7 +51,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(urls[-1].startswith("https://liquipedia.net/commons/api.php"),
                         "Liquipedia is the last resort")
         self.assertFalse(any("/market/search/render/" in u for u in urls),
-                         "the market's dead JSON endpoint (404 since 2026) is not asked at all")
+                         "the market's dead JSON search endpoint is not asked at all")
         self.assertNotIn("dota2.fandom.com", " ".join(urls),
                          "the Fandom wiki is not asked: Cloudflare 403-blocks Qt itself")
         # an empty name has no plan at all

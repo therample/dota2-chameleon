@@ -106,7 +106,8 @@ REGISTRY = """
 
 EXTRA_ITEMS = """
     "9101" { "name" "kinetic_twister_item" "item_name" "#DOTA_Item_Kinetic_Twister" "prefab" "socket_gem"
-             "item_type_name" "#DOTA_WearableType_Kinetic_Gem" }
+             "item_type_name" "#DOTA_WearableType_Kinetic_Gem"
+             "visuals" { "asset_modifier" { "type" "particle" "asset" "particles/units/heroes/hero_sparrow/arcana_glow.vpcf" "modifier" "particles/econ/gems/twister.vpcf" } } }
     "9102" { "name" "kinetic_taunt_item" "item_name" "#DOTA_Item_Kinetic_Taunty" "prefab" "socket_gem"
              "item_type_name" "#DOTA_WearableType_Kinetic_Gem" }
     "9103" { "name" "prismatic_ice" "item_name" "#DOTA_Item_Prismatic_Ice" "prefab" "socket_gem"
@@ -228,7 +229,10 @@ class RegistryTest(_Base):
         names = [g.name for g in db.get_hero_gems(HERO)]
         self.assertNotIn("kinetic_taunt_item", names,
                          "a gem that only changes a taunt never plays without an equipped taunt")
-        self.assertIn("prismatic_ice", names)
+        self.assertNotIn("prismatic_ice", names,
+                         "only kinetic gems are offered - a prismatic gem changes nothing as a file mod")
+        self.assertIn("kinetic_twister_item", names,
+                      "a kinetic gem tied to the hero is the one kind of gem still offered")
 
 
 class ApplyTest(_Base):
@@ -338,6 +342,136 @@ class EnglishNameTest(_Base):
         item = db.items["generic_prismatic"] if "generic_prismatic" in db.items else \
             db.items["prismatic_ice"]
         self.assertTrue(db.english_name(item))
+
+
+
+# ------------------------------------------------------------------ carriers + hints
+# A wearable that carries the "bladebiter" kinetic gem's activity modifier (like Terrorblade's
+# arcana carries "abysm"), with a compiled model of its own, and a gem whose own activity asset
+# names the hero (ACT_DOTA_FINCH_PULSE). Finch's own model carries nothing at all.
+CARRIER_ITEMS = """
+    "9111" { "name" "finch_bladebiter_item" "item_name" "#DOTA_Item_Finch_Bladebiter" "prefab" "wearable"
+             "item_slot" "weapon" "used_by_heroes" { "npc_dota_hero_finch" "1" }
+             "model_player" "models/items/finch/bladebiter/bladebiter.vmdl"
+             "visuals" { "asset_modifier" { "type" "activity" "asset" "ACT_DOTA_ATTACK" "modifier" "bladebiter" } } }
+"""
+
+CARRIER_REGISTRY = """
+    "carrier_entry"
+    {
+      "name" "bladebiter"
+      "loc_key" "#DOTA_Kinetic_BladeBiter"
+      "asset_modifier"
+      {
+        "type" "activity"
+        "asset" "ACT_DOTA_ATTACK"
+        "modifier" "bladebiter"
+      }
+    }
+    "hint_entry"
+    {
+      "name" "finch_pulse"
+      "loc_key" "#DOTA_Kinetic_FinchPulse"
+      "asset_modifier"
+      {
+        "type" "activity"
+        "asset" "ACT_DOTA_FINCH_PULSE"
+        "modifier" "finch_pulse"
+      }
+    }
+"""
+
+CARRIER_LOC = '"DOTA_Kinetic_BladeBiter" "Blade Biter" "DOTA_Kinetic_FinchPulse" "Finch Pulse" ' \
+              '"DOTA_Item_Finch_Bladebiter" "Finch Blade Biter"'
+
+
+def build_carrier_game(sub: str):
+    game = tp.build_fake_dota(Path(_TMP) / sub)
+    # the fixture's REGISTRY is the whole asset_modifiers block; the two extra entries go
+    # inside it, before its closing brace
+    reg = REGISTRY.rstrip()                       # ends with the block's closing '}'
+    assert reg.endswith("}"), reg[-40:]
+    inner = reg[:reg.rfind("}")].rstrip()
+    reg = inner + "\n" + CARRIER_REGISTRY.rstrip() + "\n}"
+    items = tp.ITEMS_GAME.replace('  "attribute_controlled_attached_particles"',
+                                  reg + '\n  "attribute_controlled_attached_particles"', 1)
+    items = items.replace('    "3001" {', CARRIER_ITEMS + '\n    "3001" {', 1)
+    files = {
+        "scripts/items/items_game.txt": items.encode(),
+        "scripts/npc/npc_heroes.txt": tp.HEROES.encode(),
+        "resource/localization/dota_english.txt":
+            tp.LOC.replace('"DOTA_Item_Finch_Persona_2" "Finch Persona Two" } }',
+                           '"DOTA_Item_Finch_Persona_2" "Finch Persona Two" ' + CARRIER_LOC + ' } }').encode(),
+        "models/heroes/sparrow/sparrow.vmdl_c":
+            hero_model([("twister", ["ACT_DOTA_IDLE"]), ("silent_ripper", ["ACT_DOTA_RUN"])]),
+        # Finch's own model carries NOTHING; the gem's animations live in the ITEM's model
+        "models/heroes/finch/finch.vmdl_c": hero_model([]),
+        "models/items/finch/bladebiter/bladebiter.vmdl_c":
+            hero_model([("bladebiter", ["ACT_DOTA_IDLE"])]),
+    }
+    b = VPKBuilder()
+    for p, d in files.items():
+        b.add_data(d, p)
+    b.build_standalone(game / "game" / "dota" / "pak01_dir.vpk")
+    return game
+
+
+class CarrierHintTest(_Base):
+    language = "english"
+    _m = 0
+
+    @classmethod
+    def _db(cls):
+        cls._m += 1
+        from chameleon.common import CACHE_DIR, DATA_FILE
+        for stale in ("items_game.txt", "npc_heroes.txt", "dota_english.txt", "dota_russian.txt"):
+            (CACHE_DIR / stale).unlink(missing_ok=True)
+        DATA_FILE.unlink(missing_ok=True)
+        game = build_carrier_game(f"carriers{cls.__name__}{cls._m}")
+        db = SkinDatabase(game)
+        db.item_language = cls.language
+        assert db.initialize(), "the database must build from the fake game"
+        return db, game
+
+    def test_an_item_that_carries_the_gem_offers_it_without_any_model_support(self):
+        db, _ = self._db()
+        keys = [g["gem_key"] for g in db.hero_kinetics("npc_dota_hero_finch")]
+        self.assertIn("bladebiter", keys, "the carrier item offers the gem its modifier names")
+        self.assertIn("finch_pulse", keys, "the gem whose asset names Finch is offered")
+        self.assertNotIn("twister", keys, "another hero's gem is not offered")
+        entry = [g for g in db.hero_kinetics("npc_dota_hero_finch") if g["gem_key"] == "bladebiter"][0]
+        self.assertEqual(entry["via"], "item")
+        self.assertEqual([c["name"] for c in entry["carriers"]], ["finch_bladebiter_item"])
+        self.assertEqual(entry["carriers"][0]["model"], "models/items/finch/bladebiter/bladebiter.vmdl")
+
+    def test_the_pick_patches_the_carrier_items_model_too(self):
+        from chameleon.applier import SkinApplier
+        db, game = self._db()
+        a = SkinApplier(game, db, {})
+        self.addCleanup(a.restore)
+        self.assertTrue(a.apply_kinetic("npc_dota_hero_finch", "kinetic-bladebiter"),
+                       "offered means applicable: the two can never disagree")
+        self.assertTrue(a.commit())
+        import vpk
+        pak = vpk.open(str(a.mod_dir / "pak01_dir.vpk"))
+        model = pak.get_file("models/items/finch/bladebiter/bladebiter.vmdl_c").read()
+        self.assertTrue(model, "the item's model is patched under its own path")
+        from chameleon.kv3bin import kv3_read, resource_data
+        kv = kv3_read(resource_data(model, "ASEQ", 0))
+        seqs = {x.get("m_name").s: [ac.get("m_name").s for ac in x.get("m_activityArray").items]
+                for x in kv.root.get("m_localS1SeqDescArray").items}
+        self.assertNotIn("bladebiter", seqs["seq_bladebiter"],
+                         "the gem's animations play without the gem in the item's model")
+        rep = [r for r in a.last_report["overrides"] if r["key"].startswith("kinetic::")][0]
+        self.assertNotIn("error", rep, rep)
+
+    def test_a_gem_that_is_not_offered_is_refused(self):
+        from chameleon.applier import SkinApplier
+        db, game = self._db()
+        a = SkinApplier(game, db, {})
+        self.addCleanup(a.restore)
+        self.assertFalse(a.apply_kinetic("npc_dota_hero_finch", "kinetic-twister"),
+                         "Twister is Sparrow's gem: not offered to Finch, not applicable")
 
 
 if __name__ == "__main__":

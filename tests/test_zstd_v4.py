@@ -2,7 +2,7 @@
 about thirty heroes' animations are stored) must read, give its tree back, and write.
 
 The bug it pins: _zstd_decompress called zstandard's one-shot decompress(), which refuses
-streaming frames with exactly the user's error - "could not determine content size in frame
+streaming frames with exactly this error - "could not determine content size in frame
 header" - so every prismatic colour of such a hero died with "the colour could not be baked".
 """
 import struct

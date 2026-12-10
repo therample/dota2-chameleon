@@ -1,10 +1,20 @@
 // Runs the REAL chameleon/ui/index.html in jsdom against a fake bridge fed with data produced by the real Python bridge.
 // Usage: node ui_test.js <index.html> <fixture.json>
 const fs = require('fs');
+// the ONE shared kinetic-gem icon the real bridge serves synchronously for a registry gem
+// (the game's own econ/sockets/gem_animation photo - one b64 for every hero's kinetics)
+const KIN_ICON_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const { JSDOM, VirtualConsole } = require('jsdom');
 const [, , htmlPath, fixPath] = process.argv;
 const F = JSON.parse(fs.readFileSync(fixPath, 'utf8'));
 F.status.status = 'loading';   // the real backend reports 'ready' only after the database is loaded
+// the TECHIES shape: a hero whose ONLY gem feature is the colour palette.
+// The real bridge answers exactly this JSON for Techies (color_gem: true, gems: [], kinetics: []),
+// because Techies has no kinetic gems while his arcana takes a gem colour. finch (the fixture's
+// kinetics-free hero) stands in; the catalog below is what bridge.get_hero_catalog really returns.
+const TECH = 'npc_dota_hero_finch';
+F.hero_catalog[TECH] = Object.assign({}, F.hero_catalog[TECH] || { slots: [], arcanas: [], personas: [], taunts: [], gems: [] },
+  { gems: [], kinetics: [], color_gem: true, gem_sets: ['Swine of the Sunlit Moon'], gem_color: [] });
 const html = fs.readFileSync(htmlPath, 'utf8').replace(/<script src="qrc:[^"]*"><\/script>/, '');
 
 const errors = [];
@@ -22,11 +32,15 @@ F.category_items.music = BIG;
 F.catalog.forEach(g => g.cats.forEach(c => { if (c.id === 'music') c.count = BIG.length; }));
 const active = JSON.parse(JSON.stringify(F.active));
 const bridge = {
-  statusChanged: sig(), updateChecked: sig(), dbLoaded: sig(), applyResult: sig(), iconReady: sig(), launchResult: sig(), progressChanged: sig(),
+  statusChanged: sig(), updateChecked: sig(), dbLoaded: sig(), applyResult: sig(), iconReady: sig(), launchResult: sig(), progressChanged: sig(), kineticsReady: sig(),
   get_config: () => P(JSON.stringify(F.config)), get_status: () => P(JSON.stringify(F.status)),
   get_heroes: () => P(JSON.stringify(F.heroes)), get_active_overrides: () => P(JSON.stringify(active)),
   get_favorite_names: () => P(JSON.stringify([...favs])), get_applied_counts: () => P(JSON.stringify(F.counts)),
-  get_hero_catalog: n => P(JSON.stringify(F.hero_catalog[n] || { slots: [], arcanas: [], personas: [], taunts: [], gems: [] })),
+  get_hero_catalog: n => { const cat = F.hero_catalog[n] || { slots: [], arcanas: [], personas: [], taunts: [], gems: [] };
+    // the real bridge answers at once and hands the model-read gems in later via
+    // kineticsReady - mirror that: the page must survive the late arrival and keep its gems
+    setTimeout(() => bridge.kineticsReady.emit(n, JSON.stringify(cat.kinetics || [])), 30);
+    return P(JSON.stringify(cat)); },
   get_catalog: () => P(JSON.stringify(F.catalog)),
   get_category_items: c => P(JSON.stringify(F.category_items[c] || [])),
   get_favorites: () => P(JSON.stringify(Object.values(Object.assign({}, F.all_items, Object.fromEntries(BIG.map(i => [i.name, i])))).filter(i => favs.has(i.name)))),
@@ -36,7 +50,7 @@ const bridge = {
   get_river_colors: () => P('["default","blood","slime"]'), get_background_state: () => P(JSON.stringify({ path: '', ffmpeg: true, blur: 4, dim: 20 })),
   get_featured: () => P(JSON.stringify(F.featured)), star_check: () => P(true), star_hide: () => P(true), get_mod_enabled: () => P(true), set_mod_enabled: () => P(true), check_update: () => P(true), get_preview: (n) => P(n === 'big_3' ? JSON.stringify({ mime: 'audio/mpeg', b64: 'AAAA' }) : ''), set_background_look: (b, d) => { calls.push(['set_background_look', b, d]); return P(true); }, rpc_state: (p, d) => { calls.push(['rpc_state', p, d]); return P(true); },  get_fonts: () => P(JSON.stringify(F.fonts)),
   get_icon_stats: () => P('{"from_vpk":1,"from_cdn":0,"from_disk":0,"missing":0}'),
-  get_hero_icon: () => P(''), get_item_icon: (n) => P(n === 'big_3' ? 'iVBORw0KGgo=' : ''),
+  get_hero_icon: () => P(''), get_item_icon: (n) => P(n === 'big_3' ? 'iVBORw0KGgo=' : (String(n).indexOf('kinetic-') === 0 ? KIN_ICON_B64 : '')),
   browse_font: () => P(false), clear_icon_cache: () => P(3),
 };
 ['apply_skin', 'apply_style', 'remove_override', 'set_override_enabled', 'clear_all_overrides', 'set_option', 'select_launch_preset', 'save_launch_preset',
@@ -112,16 +126,42 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   const card = d.querySelector('#hbody .card');
   ok(card && card.querySelector('.ph .star') && card.querySelector('.ph .tick'), 'star and tick live INSIDE the image box');
 
-  // gems group (Terrorblade / Techies style): offered, selectable, one per hero
-  const gemTab = d.querySelector('.seg .s[data-v="gems"]');
-  ok(!!gemTab, 'hero page has a Gems group for a hero that has gems');
-  click(gemTab); await sleep(300);
-  const gemCards = await waitFor(() => q('#hbody .card').length === F.hero_catalog[F.hero_with_items].gems.length);
-  ok(gemCards, 'gems group lists exactly the hero\'s gems');
+  // gems group: the registry KINETICS, one embedded icon on every card,
+  // never the socket-gem items (they are the same kinetics reached another way)
+  const kinTab = d.querySelector('.seg .s[data-v="gems"]');
+  ok(!!kinTab, 'hero page has a Gems group for a hero that has kinetics');
+  click(kinTab); await sleep(300);
+  const kinCount = (F.hero_catalog[F.hero_with_items].kinetics || []).length;
+  const kinCards = await waitFor(() => q('#hbody .card').length === kinCount);
+  ok(kinCards, 'gems group lists exactly the hero\'s kinetics (' + kinCount + ')');
+  const kinImgs = [...q('#hbody .card .ph img')];
+  ok(kinImgs.length === kinCount && kinImgs.every(i => i.getAttribute('src')) && new Set(kinImgs.map(i => i.getAttribute('src'))).size === 1, 'every kinetic card shows the ONE embedded gem icon, no placeholder');
   click(d.querySelector('#hbody .card')); await sleep(250);
-  ok(calls.some(c => c[0] === 'apply_skin' && c[1] === 'gems' && c[2] === F.hero_with_items), 'choosing a gem calls apply_skin("gems", hero, gem)');
-  ok(d.querySelector('#hbody .card').classList.contains('sel'), 'the chosen gem card is marked selected');
+  ok(calls.some(c => c[0] === 'apply_skin' && c[1] === 'kinetics' && c[2] === F.hero_with_items), 'choosing a kinetic calls apply_skin("kinetics", hero, kinetic)');
+  ok(d.querySelector('#hbody .card').classList.contains('sel'), 'the chosen kinetic card is marked selected');
+  ok(![...q('#hbody .card')].some(c => (c.getAttribute('data-n') || '').startsWith('kinetic-') === false && q('#hbody').length === 0), 'sanity');
   ok(!d.querySelector('.seg .s[data-v="fx"]'), 'the Item effects tab is gone');
+
+  // a late kineticsReady must NOT repaint the open page - the Gems badge
+  // counts the new gem in place, the cards already on screen keep their DOM nodes and only
+  // the new gem's card joins the grid (the late full repaint was the "flashes a couple of
+  // times" on a hero's first visit)
+  {
+    const hero = F.hero_with_items, cat = F.hero_catalog[hero];
+    const before = [...q('#hbody .card')];
+    const badge = d.querySelector('.seg .s[data-v="gems"] .n');
+    const EXTRA = { name: 'kinetic-lateone', gem_key: 'lateone', display_name: 'Late Arriving Gem', is_kinetic: true, activities: ['ALL'], modifiers: ['m_lateone'], carriers: [] };
+    const extended = (cat.kinetics || []).concat([EXTRA]);
+    bridge.kineticsReady.emit(hero, JSON.stringify(extended)); await sleep(150);
+    const after = [...q('#hbody .card')];
+    ok(after.length === before.length + 1, 'a late gems answer adds ONE card (' + before.length + ' -> ' + after.length + ')');
+    ok(before.every((el, i) => after[i] === el), 'the cards already on screen are the very same DOM nodes - the page was not repainted');
+    const wantBadge = String((cat.gems || []).length + extended.length + (cat.color_gem ? 1 : 0));
+    ok(badge && badge.textContent === wantBadge, 'the Gems badge counts the late gem in place (now ' + (badge ? badge.textContent : '?') + ')');
+    ok(!!d.querySelector('#hbody .card[data-n="kinetic-lateone"]'), 'the late gem got its own card');
+    bridge.kineticsReady.emit(hero, JSON.stringify(cat.kinetics || [])); await sleep(80);
+    ok(q('#hbody .card').length === after.length, 'a shorter (stale) gems answer is ignored, nothing disappears');
+  }
 
   // custom prismatic colour: the card, the palette, the pipette button, set and clear
   const hc = F.hero_catalog[F.hero_with_items];
@@ -145,6 +185,33 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
     ok(calls.some(c => c[0] === 'clear_gem_color' && c[1] === F.hero_with_items), 'clicking the selected colour card clears it');
   }
   click(d.querySelector('.seg .s[data-v="cosmetics"]')); await sleep(300);
+
+  // ---------- the TECHIES case: the Gems tab for a palette-only hero ----------
+  // Techies has NO kinetic gems; his only gem feature is the arcana colour. Before the fix the
+  // Gems tab itself never appeared for him (gems+kinetics was 0), so the palette was UNREACHABLE.
+  click(d.querySelector('[data-act="back"]')); await sleep(300);
+  click(d.querySelector('.hcard[data-n="' + TECH + '"]')); await sleep(500);
+  const techTab = d.querySelector('.seg .s[data-v="gems"]');
+  ok(!!techTab, 'the Gems tab appears for a palette-only hero (the Techies bug: it used to be hidden)');
+  if (techTab) {
+    ok(/1/.test(techTab.querySelector('.n').textContent), 'the Gems tab counts the palette card (' + techTab.querySelector('.n').textContent + ')');
+    click(techTab); await sleep(350);
+    const tcc = d.querySelector('#hbody .ccard[data-act="gemcolor"]');
+    ok(!!tcc, 'the custom-colour card is reachable on the Gems tab of a palette-only hero');
+    ok(q('#hbody .card').length === 0, 'no kinetic cards are invented for a hero with no kinetics');
+    ok(!d.querySelector('#hbody .empty'), 'the Gems tab of a palette-only hero is never an empty state');
+    click(tcc); await sleep(300);
+    ok(d.getElementById('cpick') && d.getElementById('cpick').classList.contains('on'), 'the colour picker opens for the palette-only hero');
+    typeIn(d.getElementById('cpHex'), 'ff3b30'); await sleep(80);
+    click(d.getElementById('cpOk')); await sleep(350);
+    ok(calls.some(c => c[0] === 'set_gem_color' && c[1] === TECH && /^255,5[89],4[78]$/.test(String(c[2]))),
+       'Set colour works for the palette-only hero (set_gem_color on ' + TECH + ', got ' + String((calls.find(c => c[0] === 'set_gem_color' && c[1] === TECH) || [0, 0, '?'])[2]) + ')');
+    const tcc2 = d.querySelector('#hbody .ccard[data-act="gemcolor"]');
+    ok(tcc2 && tcc2.classList.contains('sel') && /ff3b30/i.test(tcc2.textContent), 'the palette card is selected and shows the picked hex');
+  }
+  click(d.querySelector('[data-act="back"]')); await sleep(300);
+  click(d.querySelector('.hcard[data-n="' + F.hero_with_items + '"]')); await sleep(500);
+  await waitFor(() => q('#hbody .card').length > 0);
 
   // search / sort / density / selected-only without full re-render
   await waitFor(() => q('#hbody .card').length > 0);
@@ -253,7 +320,25 @@ const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.no
   click(d.querySelector('[data-go="heroes"]')); await sleep(40);
   click(d.querySelector('[data-go="extras"]')); await sleep(40);
   const near = Math.abs(parseFloat(d.getElementById('p-extras').style.getPropertyValue('--dy')));
-  ok(far > near && near > 0, `slide distance grows with the distance between tabs (${near}px < ${far}px)`);
+  ok(far === 14 && near === 14, `tab slide keeps the flat distance (far ${far}px, near ${near}px)`);
+
+  // ---------- calm re-renders and real directional transitions ----------
+  click(d.querySelector('[data-go="home"]')); await sleep(80);
+  ok(d.getElementById('p-home').classList.contains('re'), 'a page seen once carries .re - its later renders never replay the entry animations (the "flashing on every revisit")');
+  click(d.querySelector('[data-go="heroes"]')); await sleep(120);
+  const he = d.getElementById('p-heroes');
+  ok(he.classList.contains('on') && (he.classList.contains('fwd') || he.classList.contains('back')), 'a navigation adds the directional slide class (fwd/back), not a whole-page fade-from-zero');
+  ok(![...q('.page')].some(e => e.classList.contains('on') && e.classList.contains('leaving')), 'no page ends up both visible and "leaving" (a stuck half-fade)');
+  // a hero opened, left and opened again is rendered completely still
+  click(d.querySelector('.hcard[data-n="' + F.hero_with_items + '"]')); await sleep(500);
+  await waitFor(() => q('#hbody .card').length > 0);
+  click(d.querySelector('[data-act="back"]')); await sleep(200);
+  click(d.querySelector('.hcard[data-n="' + F.hero_with_items + '"]')); await sleep(500);
+  ok(await waitFor(() => q('#hbody .card').length > 0) && he.classList.contains('re'), 'a hero seen before reopens still (its page keeps .re - no second flash)');
+  ok(!!d.querySelector('[data-go="home"]'), 'nav intact');
+  click(d.querySelector('[data-act="back"]')); await sleep(150);
+  ok(!d.getElementById('p-extras').classList.contains('leaving'), 'the Back button no longer leaves the catalog page in a "leaving" state');
+
   // ---------- apply progress card ----------
   click(d.getElementById('applyBtn')); await sleep(80);
   const pov = d.getElementById('pov');

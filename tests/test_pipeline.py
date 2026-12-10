@@ -185,6 +185,8 @@ def _items_game():
     "4104" { "name" "victory_gem_stats" "item_name" "#DOTA_Item_Victory" "prefab" "socket_gem" "item_type_name" "#DOTA_WearableType_Victory_Gem" }
     "4103" { "name" "unrelated_gem" "item_name" "#DOTA_Item_Unrelated" "prefab" "socket_gem"
              "visuals" { "asset_modifier" { "type" "particle" "asset" "particles/units/heroes/hero_other/x.vpcf" "modifier" "particles/econ/gems/other.vpcf" } } }
+    "4105" { "name" "kinetic_spark_item" "item_name" "#DOTA_Item_KineticSpark" "prefab" "socket_gem" "item_type_name" "#DOTA_WearableType_Kinetic_Gem"
+             "visuals" { "asset_modifier" { "type" "particle" "asset" "particles/units/heroes/hero_sparrow/arcana_glow.vpcf" "modifier" "particles/econ/gems/spark.vpcf" } } }
     "700"  { "name" "Default Roshan" "prefab" "roshan" "baseitem" "1" }
     "4201" { "name" "ice_roshan" "item_name" "#DOTA_Item_IceRoshan" "prefab" "roshan"
              "visuals" { "asset_modifier" { "type" "entity_clientside_model" "asset" "npc_dota_roshan" "modifier" "models/roshan/ice.vmdl" } } }
@@ -695,6 +697,27 @@ class BehaviourTest(unittest.TestCase):
         self.assertTrue(a.commit())
         self.assertNotIn("error", a.last_report["overrides"][0])
 
+    def test_a_pick_in_a_slot_without_a_default_creates_the_default(self):
+        # a slot with no default must not get the pick's VISUALS merged onto the
+        # weapon default - the item's own model never showed and the pick reported success.
+        # A real default entry is created for the hero+slot now, so the item is worn outright.
+        a = self.ap()
+        self.assertTrue(a.apply_hero_skin(FINCH, "odd_slot_item"))
+        self.assertTrue(a.commit())
+        rep = a.last_report["overrides"][0]
+        self.assertNotIn("error", rep, rep)
+        self.assertIn("created default item", rep.get("note", ""), rep)
+        it = _items_of(self.pak(a))
+        created = [iid for iid, d in it.items()
+                   if isinstance(d, dict) and d.get("item_slot") == "mystery_slot_x"
+                   and d.get("prefab") == "default_item"
+                   and isinstance(d.get("used_by_heroes"), dict) and FINCH in d["used_by_heroes"]]
+        self.assertEqual(len(created), 1, "one default entry for the hero's slot")
+        d = it[created[0]]
+        self.assertEqual(d["name"], "Default mystery_slot_x finch")
+        self.assertEqual(d["baseitem"], "1")
+        self.assertEqual(d["item_name"], "#DOTA_Item_Odd_Slot")   # the item's own look rides on it
+
     def test_weapon_slot_shown_and_applied_through_offhand_default(self):
         cat = self.db.get_hero_catalog(FINCH)
         slots = [s["slot"] for s in cat["slots"]]
@@ -1107,7 +1130,7 @@ class V15Test(unittest.TestCase):
         self.assertEqual(c["blink_effects"], ["blink_fx_a"])
         self.assertNotIn("kill_effects", c)
         self.assertNotIn("statues", c)
-        self.assertEqual(sorted(c["gems"]), ["ethereal_gem", "prismatic_red", "unrelated_gem", "victory_gem_stats"])
+        self.assertEqual(sorted(c["gems"]), ["ethereal_gem", "kinetic_spark_item", "prismatic_red", "unrelated_gem", "victory_gem_stats"])
         self.assertIn("epic_pack_x", c["music"])                      # recognised by the music event in its sound modifier
         self.assertNotIn("music_treasure", c["music"])                # a treasure chest / bundle is not a music pack
         self.assertNotIn("music_bundle_x", c["music"])
@@ -1118,31 +1141,29 @@ class V15Test(unittest.TestCase):
         self.assertNotIn("fonts", groups["interface"])
 
     def test_gems_are_offered_only_to_the_heroes_they_belong_to(self):
+        # only KINETIC gems are offered - the one gem type the app can really make work;
+        # prismatic / ethereal gems change nothing as a file mod and are not offered any more
         gems = [g.name for g in self.db.get_hero_gems(HERO)]
-        self.assertEqual(gems, ["Ethereal Gem" and "ethereal_gem", "prismatic_red"])   # by the hero's particle path
+        self.assertEqual(gems, ["kinetic_spark_item"])             # by the hero's particle path
+        self.assertNotIn("prismatic_red", gems)                   # a colour is picked on the palette card instead
+        self.assertNotIn("ethereal_gem", gems)
         self.assertNotIn("unrelated_gem", gems)
         self.assertNotIn("victory_gem_stats", [g.name for g in self.db.effect_gems()])     # stat-only gems are junk: never offered
         self.assertEqual(self.db.get_hero_gems(FINCH), [])
-        self.assertEqual(sorted(g.name for g in [self.db.items[n] for n in gems]), ["ethereal_gem", "prismatic_red"])
-        self.assertEqual(sorted(i.name for i in self.db.get_hero_catalog(HERO)["gems"]), ["ethereal_gem", "prismatic_red"])
+        self.assertEqual([i.name for i in self.db.get_hero_catalog(HERO)["gems"]], ["kinetic_spark_item"])
 
     def test_gem_selection_attaches_modifiers_and_swaps_only_the_heros_particle(self):
+        # socket gems other than kinetics are NOT applied - a colour is
+        # the palette card (Terrorblade / Techies), and the only gem a socket item may stand for
+        # is the kinetic registry gem it names (this fixture's items_game has no registry, so
+        # even the kinetic socket item cannot route; test_kinetic.py covers the registry way).
         a = self.ap()
-        self.assertTrue(a.apply_gem(HERO, "prismatic_red"))
-        self.assertTrue(a.apply_gem(HERO, "ethereal_gem"))             # one gem per hero: replaces the previous choice
-        self.assertEqual([k for k in a.active_overrides if k.startswith("gem::")], ["gem::%s::socket" % HERO])
-        self.assertTrue(a.apply_gem(HERO, "prismatic_red"))
-        # the gem sockets into the arcana: it is equipped even when the hero had nothing chosen
-        self.assertIn("arcana_weapon", a.active_overrides.values())
+        self.assertFalse(a.apply_gem(HERO, "prismatic_red"))       # a colour gem is no longer a pick
+        self.assertFalse(a.apply_gem(HERO, "ethereal_gem"))
+        self.assertFalse(a.apply_gem(HERO, "kinetic_spark_item"))  # no registry entry behind it
+        self.assertFalse(a.apply_gem(HERO, "cool_head"))           # not a gem at all
+        self.assertEqual([k for k in a.active_overrides if k.startswith("gem::")], [])
         self.assertTrue(a.commit())
-        rep = [r for r in a.last_report["overrides"] if r["key"].startswith("gem::")][0]
-        self.assertNotIn("error", rep, rep)
-        self.assertIn("prismatic", rep["note"])
-        carrier = [v for v in self.items(a).values() if isinstance(v, dict) and "prismatic_red" in str(v)]
-        self.assertTrue(carrier)
-        pak = self.pak(a)
-        self.assertEqual(pak.get_file("particles/units/heroes/hero_sparrow/arcana_glow.vpcf_c").read(), GAME_FILES["particles/econ/gems/prismatic_red.vpcf_c"])
-        self.assertFalse(a.apply_gem(HERO, "cool_head"))               # only real gems
 
     # ---- base items: Roshan "found a default but nothing happened" ----
     def test_base_item_modes(self):
@@ -2181,15 +2202,17 @@ class V157Test(unittest.TestCase):
         got = find_sound(files, "announcer", ["announcer_dlc_bastion"])
         self.assertTrue(got.startswith("sounds/vo/announcer_dlc_bastion/") and "welcome" in got, got)
 
-    # ---- gems: a colour gem picks the arcana style of that colour and equips the arcana ----
+    # ---- gems: the colour is the palette card now; a socket colour gem is refused as a pick ----
     def test_colour_gem_picks_the_matching_arcana_style(self):
         a = self.ap()
-        self.assertTrue(a.apply_gem(self.HERO, "prismatic_crimson"))
-        self.assertEqual(a.active_overrides.get(f"hero::{self.HERO}::weapon"), "arcana_color")
-        self.assertEqual(a.active_styles.get("arcana_color"), 1)          # "Crimson", not Classic(0)/Verdant(2)
+        # a colour is set with set_gem_color (the palette), not with a socket item
+        self.assertFalse(a.apply_gem(self.HERO, "prismatic_crimson"))
+        self.assertNotIn(f"hero::{self.HERO}::weapon", a.active_overrides)
+        # the palette way is offered ONLY where the game really reads a gem colour
+        # (Terrorblade / Techies): this hero's files take none, so it is refused there too
+        self.assertFalse(a.apply_gem_color(self.HERO, (200, 30, 40)))
+        self.assertNotIn(self.HERO, getattr(a, "gem_colors", {}))
         self.assertTrue(a.commit())
-        rep = [r for r in a.last_report["overrides"] if r["key"] == f"hero::{self.HERO}::weapon"][0]
-        self.assertNotIn("error", rep, rep)
 
 
 class PersonaSetTest(unittest.TestCase):

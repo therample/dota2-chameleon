@@ -30,11 +30,18 @@ except Exception:
 class RealUiTest(unittest.TestCase):
     def test_ui_against_real_bridge_data(self):
         import test_pipeline as tp
+        import test_kinetic as tk
         from chameleon.database import SkinDatabase
         from chameleon.applier import SkinApplier
         from chameleon.bridge import ChameleonBridge
+        from chameleon.common import CACHE_DIR, DATA_FILE
         app = QApplication.instance() or QApplication([])
-        game = tp.build_fake_dota(Path(_TMP) / "g")
+        # the kinetic fixture: its items_game carries the real asset_modifiers registry and its
+        # hero models carry the gems' modifiers, so the Gems tab has actual kinetics to show
+        for stale in ("items_game.txt", "npc_heroes.txt", "dota_english.txt", "dota_russian.txt"):
+            (CACHE_DIR / stale).unlink(missing_ok=True)
+        DATA_FILE.unlink(missing_ok=True)
+        game = tk.build_game(str(Path(_TMP) / "g"))
         db = SkinDatabase(game)
         self.assertTrue(db.initialize())
         ap = SkinApplier(game, db, {"pack_resources": True})
@@ -42,6 +49,14 @@ class RealUiTest(unittest.TestCase):
         br.set_database(db); br.set_applier(ap)
         J = json.loads
         heroes = J(br.get_heroes())
+        # the page's first catalog answer is instant (no model read on the window
+        # thread) and the model's own gems arrive later via kineticsReady. The FIXTURE here
+        # must hold what the page holds ONCE that read is done, so the Gems-tab checks see
+        # the complete list - the model read runs synchronously in this test, the bridge's
+        # own worker is left alone (nothing is connected to its signal in this process).
+        for h in heroes:
+            br.get_hero_catalog(h["name"])          # what the page asks for
+            db._hero_model_modifiers(h["name"])     # the worker's read, done here and now
         fx = {
             "config": J(br.get_config()) if hasattr(br, "get_config") else {},
             "status": {"status": "ready", "vpk": False, "items": len(db.items)},
