@@ -10,8 +10,7 @@ A pack whose folder disappeared from the game is read from the game's own packed
 If an item lists an old picture name, Chameleon looks for the picture inside that item's own folder. A few items may still show a letter
 instead of a picture – that means the game has no picture for them.
 Open **Settings → Pictures**. Item pictures always come from your game; hero pictures come from Steam first and from your game
-as a backup. Press *Clear picture cache* after changing something. If a hero picture from the game has a yellow tint, turn on
-*Fix tinted hero pictures*.
+as a backup. Press *Clear picture cache* after changing something. Tinted hero pictures are fixed automatically.
 
 **Music (or another section) has only a few things**
 Music packs are found through the music folders in your game files. If the section is still short, send the output of

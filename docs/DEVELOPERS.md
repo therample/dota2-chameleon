@@ -60,6 +60,18 @@ python -W ignore -m unittest discover -s tests -v
 No Dota 2 install is needed: the tests build a small fake one. The UI test loads the real `index.html` in jsdom against data
 from the real Python bridge.
 
+## Building the Windows executable
+
+The release `Chameleon.exe` is a standard PyInstaller one-file build - no UPX, no third-party
+packers (see [ANTIVIRUS_notice_en.md](../ANTIVIRUS_notice_en.md) for what that means):
+
+```
+pyinstaller --clean --noconfirm --onefile --console --hide-console hide-early --noupx --icon=changer.ico --name=Chameleon --add-data "chameleon\ui;chameleon\ui" run.py
+```
+
+Put the version in `--name` (for example `Chameleon16.0.8`) when shipping a build; the
+`version` file in the repository root is what the update check reads.
+
 ## Inspecting your own game
 
 ```
@@ -82,7 +94,7 @@ Not checked (needs a real Dota 2): how every category looks in game, announcer a
 signature line, Roshan / ancient / tormentor models.
 
 
-## 15.6 notes
+## Implementation notes
 - One install method: own folder + `gameinfo_branchspecific.gi` + one `dota.signatures` line (`gameinfo.py`, `signatures.py`).
 - `panorama.py`: `build(path, text)` writes classic `REDI`+`DATA` containers from recorded templates (only the 4-byte CRC at offset 104 depends on the text);
   the tests compare `menu_files()` byte for byte with a reference writer. Menu background = last-match dashboard background with the scene hidden,
