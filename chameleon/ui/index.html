@@ -118,8 +118,6 @@ svg.i.sm{width:15px;height:15px}
 .main{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;z-index:1}
 .content{flex:1;position:relative;overflow:hidden}
 .page{position:absolute;inset:0;overflow-y:auto;padding:14px 18px;display:none;scroll-behavior:auto}
-.page.on{display:block;animation:fadeIn .3s var(--ease)}
-.page.fwd.on{animation:slideInR .28s var(--ease)}.page.back.on{animation:slideInL .28s var(--ease)}
 .page::-webkit-scrollbar{width:8px}
 .page::-webkit-scrollbar-track{background:transparent;border-radius:4px}
 .page::-webkit-scrollbar-thumb{background:var(--border3);border-radius:4px;border:2px solid transparent;background-clip:padding-box}
@@ -451,8 +449,13 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 .content{contain:layout style}
 .page{transform:translateZ(0);backface-visibility:hidden}
 .page.on{display:block;animation:fadeIn .22s cubic-bezier(.22,1,.36,1) both}
-.page.slide.on{display:block;z-index:2;animation:pageIn .26s cubic-bezier(.22,1,.36,1) both}
+.page.fwd.on,.page.back.on{display:block;z-index:2;animation:pageIn .26s cubic-bezier(.22,1,.36,1) both}
 .page.leaving{display:block;pointer-events:none;z-index:1;animation:pageOut .2s cubic-bezier(.4,0,1,1) forwards}
+/* a page that has been seen once never replays its entry animations:
+   every later render of it (a search redraw, a revisit, the late kinetic answer) paints
+   the cards as they are. First visit animated, everything after - still. */
+.page.re .card,.page.re .hcard,.page.re .fcard,.page.re .stat,.page.re .panel,.page.re .sel-row,.page.re .lp,.page.re .ccard,.page.re .hero-banner{animation:none}
+.page.re .chip .ct{animation:none}
 
 .sgm .thumb{transition:transform .34s cubic-bezier(.3,.9,.25,1),width .34s cubic-bezier(.3,.9,.25,1)}
 
@@ -512,7 +515,7 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 .search,select{padding-top:9px;padding-bottom:9px}
 @media (max-width:720px){.page{padding:13px 14px}}
 
-/* ===== 16.0: calm repaint, depth, blur on overlays, even spacing ===== */
+/* ===== calm repaint, depth, blur on overlays, even spacing ===== */
 /* the base rules above are already calm (no endless motion); grids settle after their first paint */
 .igrid.settled .card,.hgrid.settled .hcard,.fgrid.settled .fcard{animation:none}
 /* depth */
@@ -555,7 +558,7 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 #starbar .strow{grid-template-columns:1fr 1fr;gap:8px}
 #starbar .strow .btn.pri{grid-column:1/-1;min-height:38px;font-size:12px;gap:8px}
 #starbar .strow .btn{font-size:11px}
-/* ===== 16.0.4: rich empty states, the Telegram news banner, the update pill ===== */
+/* ===== rich empty states, the Telegram news banner, the update pill ===== */
 .est{display:flex;flex-direction:column;align-items:center;text-align:center;padding:42px 14px 38px;animation:fadeIn .45s var(--ease) both}
 .est .estic{width:58px;height:58px;border-radius:50%;display:grid;place-items:center;margin-bottom:10px;color:var(--text2);background:radial-gradient(circle at 50% 32%,#242424,#0f0f0f);border:1px solid var(--border3);box-shadow:0 0 0 7px rgba(255,255,255,.026),0 12px 26px rgba(0,0,0,.42)}
 .est .estic svg{width:25px;height:25px;stroke-width:1.5;opacity:.9}
@@ -578,7 +581,7 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.26);box-shadow:
 .tgb:hover .tgba{stroke:#fff;transform:rotate(180deg) translateX(2px)}
 @media (max-width:860px){.tgb .tgbx span{white-space:normal}.tgb{gap:10px}}
 
-/* ===== 16.0 stable: no endless motion, no layer per tile ===== */
+/* ===== stable: no endless motion, no layer per tile ===== */
 .fcard{will-change:auto}
 .card:nth-child(n+25),.hcard:nth-child(n+31){animation:none}
 /* the style buttons of a card never leave the card */
@@ -689,8 +692,8 @@ const TR={
   browseHeroes:'Browse heroes',openCatalog:'Open catalog',featured:'Featured skins',shuffle:'Shuffle',
   statHeroes:'Heroes',statItems:'Items',statSelected:'Selected',
   cosmetics:'Cosmetics',arcana:'Arcana',persona:'Persona',taunts:'Taunts',gems:'Gems',allSlots:'All slots',nothingHero:'Nothing for this hero yet',nothingHeroD:'This hero has no swappable items yet - they appear as Dota adds new cosmetics.',
-  kineticTag:'KINETIC',kinetic:'kinetic',kinAll:'all animations',kinHeader:'Kinetic gems',gemColorsHead:'Colour gems',kineticHint:'Change the hero\'s animations: stance, attacks, run. They are built into the model, no gem needed in game.',
-  modsApplied:'{n} mod(s) applied',appliedSlot:'{n} applied',gemHint:'A coloured gem recolours the hero\'s arcana and everything that follows the gem. One gem per hero; your own colour below wins.',gemSetsNote:'Also recolours: {list}.',cursorRepTitle:'Cursor pack',cursorRepLive:'Dota 2 keeps the equipped pack "{p}" on top of the stock files and restores it on every start. Unequip it in Dota (the cursor slot of the loadout) so the one you picked here shows.',cursorRepInstalled:'{n} stock file(s) written over',cursorRepRestored:'stock cursors restored ({n} file(s))',cursorRepSame:'already in place - nothing to change',
+  kineticTag:'KINETIC',kinetic:'kinetic',kinAll:'all animations',kinHeader:'Kinetic gems',kinRides:' · rides with: {list}',gemColorsHead:'Colour gems',kineticHint:'Change the hero\'s animations: stance, attacks, run. They are built into the model, no gem needed in game.',
+  modsApplied:'{n} mod(s) applied',appliedSlot:'{n} applied',someNotApplied:'{n} pick(s) could not be applied - see Settings > Build report',gemHint:'A coloured gem recolours the hero\'s arcana and everything that follows the gem. One gem per hero; your own colour below wins.',gemSetsNote:'Also recolours: {list}.',cursorRepTitle:'Cursor pack',cursorRepLive:'Dota 2 keeps the equipped pack "{p}" on top of the stock files and restores it on every start. Unequip it in Dota (the cursor slot of the loadout) so the one you picked here shows.',cursorRepInstalled:'{n} stock file(s) written over',cursorRepRestored:'stock cursors restored ({n} file(s))',cursorRepSame:'already in place - nothing to change',
   customColor:'Your own colour',customColorSub:'Any shade, baked over the same files a gem would tint',appearance:'Appearance',rarColors:'Rarity colours',rarColorsD:'Monochrome: one calm tone. Colours: the real Dota 2 rarity colours.',rarMono:'Monochrome',rarColorsOn:'Colours',pickColor:'Gem colour',pipette:'Pipette',hex:'Hex',applyColor:'Set colour',colorSet:'Colour set',colorOff:'Colour removed',pipetteNA:'No pipette here - type a hex code instead',noArcanaColor:'Nothing of this hero takes a colour yet',
   sortAz:'A–Z',sortRarity:'Rarity',sortSel:'Selected first',selOnly:'Selected only',noItems:'Nothing found',noItemsD:'Try another spelling, or clear the search and the filters.',
   extrasSub:'Everything found in your game, by type. Click to pick, click again to remove.',
@@ -736,8 +739,8 @@ const TR={
   browseHeroes:'К героям',openCatalog:'Открыть каталог',featured:'Подборка скинов',shuffle:'Перемешать',
   statHeroes:'Героев',statItems:'Предметов',statSelected:'Выбрано',
   cosmetics:'Косметика',arcana:'Аркана',persona:'Персона',taunts:'Насмешки',gems:'Самоцветы',allSlots:'Все слоты',nothingHero:'Для этого героя ничего нет',nothingHeroD:'У героя пока нет сменных предметов — они появятся вместе с новой косметикой Dota.',
-  kineticTag:'КИНЕТИК',kinetic:'кинетик',kinAll:'все анимации',kinHeader:'Кинетические самоцветы',gemColorsHead:'Цветные самоцветы',kineticHint:'Меняют анимации героя: стойку, атаки, бег. Вшиваются в модель — гем в игре не нужен.',
-  modsApplied:'Применено модов: {n}',appliedSlot:'применено {n}',gemHint:'Цветной гем перекрашивает аркану героя и всё, что подчиняется гему. У героя один гем; свой цвет ниже важнее.',gemSetsNote:'Также красит: {list}.',cursorRepTitle:'Пак курсоров',cursorRepLive:'Dota 2 держит экипированный пак «{p}» поверх штатных файлов и возвращает его при каждом запуске. Снимите его в экипировке Dota (слот курсора), чтобы заработал выбранный здесь.',cursorRepInstalled:'перезаписано файлов: {n}',cursorRepRestored:'штатные курсоры возвращены ({n} файл(ов))',cursorRepSame:'уже установлен — менять нечего',
+  kineticTag:'КИНЕТИК',kinetic:'кинетик',kinAll:'все анимации',kinHeader:'Кинетические самоцветы',kinRides:' · из предмета: {list}',gemColorsHead:'Цветные самоцветы',kineticHint:'Меняют анимации героя: стойку, атаки, бег. Вшиваются в модель — гем в игре не нужен.',
+  modsApplied:'Применено модов: {n}',appliedSlot:'применено {n}',someNotApplied:'Не применились: {n} — Настройки > Отчёт сборки',gemHint:'Цветной гем перекрашивает аркану героя и всё, что подчиняется гему. У героя один гем; свой цвет ниже важнее.',gemSetsNote:'Также красит: {list}.',cursorRepTitle:'Пак курсоров',cursorRepLive:'Dota 2 держит экипированный пак «{p}» поверх штатных файлов и возвращает его при каждом запуске. Снимите его в экипировке Dota (слот курсора), чтобы заработал выбранный здесь.',cursorRepInstalled:'перезаписано файлов: {n}',cursorRepRestored:'штатные курсоры возвращены ({n} файл(ов))',cursorRepSame:'уже установлен — менять нечего',
   customColor:'Свой цвет',customColorSub:'Любой оттенок - красит те же файлы, что и гем',appearance:'Оформление',rarColors:'Цвета редкости',rarColorsD:'Монохром — один спокойный тон. Цвета — настоящие цвета редкостей Dota 2.',rarMono:'Монохром',rarColorsOn:'Цвета',pickColor:'Цвет самоцвета',pipette:'Пипетка',hex:'Hex',applyColor:'Установить цвет',colorSet:'Цвет установлен',colorOff:'Цвет убран',pipetteNA:'Пипетки тут нет - введи hex-код вручную',noArcanaColor:'Этому герою пока нечего красить',
   sortAz:'А–Я',sortRarity:'Редкость',sortSel:'Выбранные первыми',selOnly:'Только выбранные',noItems:'Ничего не найдено',noItemsD:'Попробуйте другое написание или очистите поиск и фильтры.',
   extrasSub:'Всё, что нашлось в игре, по разделам. Клик - выбрать, ещё клик - снять.',
@@ -783,7 +786,7 @@ const applyStatic=()=>document.querySelectorAll('[data-t]').forEach(e=>{e.textCo
 
 /* ================= state & helpers ================= */
 let cham=null;
-const S={heroes:[],cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},counts:{heroes:{},slots:{}},page:'home',grp:'world',cat:'weather',cats:[],catItems:[],
+const S={heroes:[],cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},counts:{heroes:{},slots:{}},page:'home',grp:'world',cat:'weather',cats:[],catItems:[],seenHero:{},
   reg:{},regCat:{},icons:{},hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
 const NAV=[['home','i-home'],['heroes','i-heroes'],['extras','i-extras'],['world','i-world'],['favs','i-star'],['sp'],['queue','i-queue'],['launch','i-rocket'],['presets','i-preset'],['settings','i-settings']];
 const NAVT={home:'home',heroes:'heroes',extras:'extras',world:'world',favs:'favs',queue:'selected',launch:'launchp',presets:'presets',settings:'settings'};
@@ -808,7 +811,7 @@ let io=null;
 function ph(kind,it,cls,over){
   let key,data;
   if(kind==='hero'){key='hero_'+it.name.replace('npc_dota_hero_','');data=' data-kind="hero" data-n="'+esc(it.name)+'"'}
-  else{key='item_'+(it.item_id!=null?it.item_id:String(it.name).replace(/[^a-zA-Z0-9_]/g,'_'));data=' data-kind="item" data-n="'+esc(it.name)+'" data-path="'+esc(it.icon_path||'')+'"'}
+  else{key=it.is_kinetic?'item_kinetic_gem_icon':'item_'+(it.item_id!=null?it.item_id:String(it.name).replace(/[^a-zA-Z0-9_]/g,'_'));data=' data-kind="item" data-n="'+esc(it.name)+'" data-path="'+esc(it.icon_path||'')+'"'}
   const c=S.icons[key];
   return '<div class="ph'+(c?' loaded':'')+' '+(cls||'')+'"><span class="ini">'+esc(initials(it.display_name||it.name))+'</span><img data-ik="'+esc(key)+'"'+data+(c?' src="data:image/png;base64,'+c+'"':'')+' alt="">'+(over||'')+'</div>';
 }
@@ -819,8 +822,8 @@ function lazy(root){
 function showIcon(img,b64){img.onload=()=>{img.parentNode.classList.add('loaded')};img.src='data:image/png;base64,'+b64}
 const _iconOrder=[];
 function keepIcon(k,b64){                        // a long session scrolls past thousands of items:
-  if(!(k in S.icons)){_iconOrder.push(k);          // keep the newest 700 pictures, drop the oldest
-    if(_iconOrder.length>700)_iconOrder.splice(0,100).forEach(old=>{delete S.icons[old]})}
+  if(!(k in S.icons)){_iconOrder.push(k);          // keep the newest 4000 pictures
+    if(_iconOrder.length>4000)_iconOrder.splice(0,200).forEach(old=>{delete S.icons[old]})}
   S.icons[k]=b64}
 function fetchIcon(img){
   const k=img.getAttribute('data-ik');
@@ -843,8 +846,6 @@ function buildNav(){
 }
 
 let _lastNavY=null;
-const _gPos={};
-function syncGliders(){} //fix 
 
 function moveNavPill(page,instant){
   const pill=$('navPill'),btn=document.querySelector('.nav[data-go="'+page+'"]');
@@ -880,31 +881,39 @@ function moveNavPill(page,instant){
   _lastNavY=y;
 }
 
-function afterRender(){placeThumbs(document);syncRanges(document);syncGliders(document,true)}
+function afterRender(){placeThumbs(document);syncRanges(document)}
 function retitle(){document.querySelectorAll('.tip[data-tt]').forEach(e=>{e.textContent=t(e.getAttribute('data-tt'))});applyStatic();modPill();drawNewV()}
 function drawNewV(){const n=$('newv');if(n&&S.newV)n.innerHTML=ic('i-dl','sm')+'<span>'+esc(t('newVersion',{v:S.newV}))+'</span>'}
 function rpcPage(p,d){try{cham.rpc_state(p,d||'')}catch(e){}}
 let _leaveTimer=0;
+/* the page engine that stops the flashing:
+   * a navigation between pages plays ONE quick directional slide (fwd/back by nav order) and
+     a 0.18s fade of the page being left (.page.leaving) - no whole-page fadeIn-from-opaque-0
+     flash on every click;
+   * once a page has been rendered it carries .re - every later render of it (a search redraw,
+     a revisit, the late kinetic answer) paints its cards and panels as they are, without
+     replaying the entry animations. First visit: animated. Everything after: still. */
 function go(p,opts){
   opts=opts||{};const prev=S.page;S.page=p;S.rt++;rpcPage(p,p==='queue'?String(totalSelected()):'');
   clearTimeout(_leaveTimer);
   document.querySelectorAll('.page').forEach(e=>{
-    if(e.id!=='p-'+prev&&e.id!=='p-'+p)e.classList.remove('on','fwd','back','slide','leaving');
+    if(e.id!=='p-'+prev&&e.id!=='p-'+p)e.classList.remove('on','fwd','back','leaving');
   });
   const prevEl=$('p-'+prev),el=$('p-'+p);
   if(prev&&prev!==p&&prevEl&&!opts.still){
     const oi=ORDER.indexOf(p)-ORDER.indexOf(prev);
     const dy=(oi>=0?1:-1)*14;
+    const dir=oi>=0?'fwd':'back';
     prevEl.style.setProperty('--dy',dy+'px');
-    prevEl.classList.remove('on','slide');
+    prevEl.classList.remove('on','fwd','back','leaving');
     prevEl.classList.add('leaving');
     el.style.setProperty('--dy',dy+'px');
-    el.classList.remove('leaving');
-    el.classList.add('on','slide');
+    el.classList.remove('leaving','fwd','back');
+    el.classList.add('on',dir);
     _leaveTimer=setTimeout(()=>{prevEl.classList.remove('leaving')},220);
   }else{
-    if(prevEl)prevEl.classList.remove('on','slide','leaving');
-    el.classList.remove('leaving','slide');
+    if(prevEl)prevEl.classList.remove('on','fwd','back','leaving');
+    el.classList.remove('leaving','fwd','back');
     el.classList.add('on');
   }
   document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',b.getAttribute('data-go')===p));
@@ -913,7 +922,7 @@ function go(p,opts){
   raf(()=>{
     if(S.page!==p)return;
     renderFn(opts);
-    raf(afterRender);
+    raf(()=>{afterRender();const pe=$('p-'+p);if(pe)pe.classList.add('re')});   // rendered once: never flash again
   });
 }
 
@@ -953,17 +962,16 @@ function patchCounts(){
     if(S.cur){
       const total=(S.counts.heroes||{})[S.cur]||0,m=$('modsBadge');
       if(m){m.textContent=total?t('modsApplied',{n:total}):'';m.style.display=total?'inline-flex':'none'}
-      const sc=$('slotchips');if(sc&&S.catalog){sc.innerHTML=slotChips();syncGliders(sc,true)}
+      const sc=$('slotchips');if(sc&&S.catalog){sc.innerHTML=slotChips()}
       document.querySelectorAll('.slothead[data-slot]').forEach(h=>{const k=slotCount(h.getAttribute('data-slot')),c=h.querySelector('.ct');
         if(k){if(c)c.textContent=t('appliedSlot',{n:k});else h.insertAdjacentHTML('beforeend','<span class="ct">'+esc(t('appliedSlot',{n:k}))+'</span>')}else if(c)c.remove()});
-        syncGliders(document,true);
 
     }else{
       document.querySelectorAll('.hcard[data-n]').forEach(h=>{const c=(S.counts.heroes||{})[h.getAttribute('data-n')]||0;let b=h.querySelector('.cnt');
         h.classList.toggle('has',!!c);if(c){if(b)b.textContent=c;else h.insertAdjacentHTML('afterbegin','<span class="cnt">'+c+'</span>')}else if(b)b.remove()});
     }
   }else if(S.page==='extras'){
-    const cc=$('catchips');if(cc&&S.cats.length){cc.innerHTML=catChips();syncGliders(cc,true)}
+    const cc=$('catchips');if(cc&&S.cats.length){cc.innerHTML=catChips()}
     document.querySelectorAll('.gtab[data-v]').forEach(g=>{const grp=S.cats.filter(x=>x.id===g.getAttribute('data-v'))[0];if(!grp)return;const k=grpCount(grp);let c=g.querySelector('.ct');
       if(k){if(c)c.textContent=k;else g.insertAdjacentHTML('beforeend','<span class="ct chip-ct" style="margin-left:2px;background:#000;color:#fff;min-width:15px;height:15px;border-radius:8px;display:grid;place-items:center;font-size:9.5px;padding:0 4px">'+k+'</span>')}else if(c)c.remove()});
   }else if(S.page==='home'){const e=$('statSel');if(e)e.textContent=totalSelected()}
@@ -983,7 +991,7 @@ function card(it,ctx,i){
     styles='<div class="styles">'+it.styles.map((s,ix)=>{const on=cur!=null?String(cur)===String(s.id):ix===0;return '<span class="chip'+(on&&sel?' on':'')+'" data-act="style" data-n="'+esc(it.name)+'" data-s="'+s.id+'" data-ctx="'+esc(ctx)+'">'+esc(s.name||('Style '+(ix+1)))+'</span>'}).join('')+'</div>';
   }
   const rar=String(it.rarity||'').replace('rarity_','');
-  const kinLine=it.is_kinetic?'<div class="m">'+esc((it.activities||[]).map(actName).join(' · '))+'</div>':'';
+  const kinLine=it.is_kinetic?('<div class="m">'+esc((it.activities||[]).map(actName).join(' · '))+((it.carriers&&it.carriers.length)?esc(t('kinRides',{list:it.carriers.map(x=>x.item).join(', ')})):'')+'</div>'):'';
   return '<div class="card'+(sel?' sel':'')+(i>=40?' late':'')+'" style="--i:'+Math.min(i||0,18)+';--rc:'+rc(it)+'" data-act="pick" data-n="'+esc(it.name)+'" data-ctx="'+esc(ctx)+'">'
    +ph('item',it,'','<span class="acts">'+snd+'<span class="star'+(S.favs[it.name]?' on':'')+'" data-act="fav" data-n="'+esc(it.name)+'" title="'+esc(t('addFav'))+'">'+ic('i-star','sm')+'</span></span>'+'<span class="tick">'+CHECK+'</span>'+tag)+'<div class="bar"></div>'
    +'<div class="info"><div class="t">'+(it.gem_color?'<i class="gdot" style="background:rgb('+esc(it.gem_color)+')"></i>':'')+esc(nameOf(it))+'</div>'+(kinLine||(rar&&!it.is_kinetic?'<div class="m">'+esc(rar)+'</div>':''))+styles+'</div></div>';
@@ -1016,7 +1024,6 @@ const toolbar=()=>'<select class="sm" data-act="sort"><option value="az"'+(S.sor
 function setDens(d){
   S.dens=d;
   document.querySelectorAll('.densSeg').forEach(sg=>sg.querySelectorAll('.s').forEach(x=>x.classList.toggle('on',x.getAttribute('data-v')===d)));
-  syncGliders(document,true);
   raf(()=>document.querySelectorAll('.igrid').forEach(g=>{g.classList.remove('d-s','d-m','d-l');g.classList.add('d-'+d)}));
   clearTimeout(S._dt);S._dt=setTimeout(()=>cham.set_option('ui_density',d),250);
 }
@@ -1155,16 +1162,53 @@ function drawHeroGrid(){
   const hc=$('hcount');if(hc)hc.textContent=i+' / '+S.heroes.length;
 }
 function openHero(n){
-  if(S.page!=='heroes'){S.page='heroes';document.querySelectorAll('.page').forEach(e=>e.classList.remove('on'));$('p-heroes').classList.add('on');document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',b.getAttribute('data-go')==='heroes'))}
+  if(S.page!=='heroes'){S.page='heroes';document.querySelectorAll('.page').forEach(e=>e.classList.remove('on','fwd','back','leaving'));$('p-heroes').classList.add('on');document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',b.getAttribute('data-go')==='heroes'))}
   moveNavPill('heroes',false);
-  S.cur=n;S.slot='all';S.hs='';S.catalog=null;S.rt++;renderHero({});
+  S.cur=n;S.slot='all';S.hs='';S.catalog=null;S.rt++;
+  /* the hero page renders TWICE on open (the instant "loading" pass, then the real
+     catalog); the loading pass is static, and only a hero's FIRST visit animates -
+     a hero seen before opens completely still. */
+  const ph=$('p-heroes');if(ph)ph.classList.add('re');
+  renderHero({});
   rpcPage('hero',(S.heroes.filter(x=>x.name===n)[0]||{}).display_name||'');
   cham.get_hero_catalog(n).then(s=>{
     if(S.cur!==n)return;
-    S.catalog=J(s)||{slots:[],arcanas:[],personas:[],taunts:[],gems:[],kinetics:[]};if(!S.catalog.gems)S.catalog.gems=[];if(!S.catalog.kinetics)S.catalog.kinetics=[];
-    const c=S.catalog;const ng=c.gems.length+c.kinetics.length;S.group=c.slots.length?'cosmetics':(c.arcanas.length?'arcanas':(c.personas.length?'personas':(ng?'gems':'cosmetics')));
+    S.catalog=J(s)||{slots:[],arcanas:[],personas:[],taunts:[],gems:[],kinetics:[]};if(!S.catalog.gems)S.catalog.gems=[];if(!S.catalog.kinetics)S.catalog.kinetics=[];if(S.catalog.color_gem===undefined)S.catalog.color_gem=false;
+    const c=S.catalog;const ng=c.gems.length+c.kinetics.length+(c.color_gem?1:0);S.group=c.slots.length?'cosmetics':(c.arcanas.length?'arcanas':(c.personas.length?'personas':(ng?'gems':'cosmetics')));
+    if(ph)ph.classList.toggle('re',!!S.seenHero[n]);   // the real render: animate only a first visit
+    S.seenHero[n]=1;
     S.rt++;renderHero({});
+    raf(()=>{if(ph)ph.classList.add('re')});            // and stay still from now on
   });
+}
+/* the hero's own model is read in the BACKGROUND (never on a click) - when its
+   gems are ready the open hero page absorbs them WITHOUT a re-render: the Gems badge
+   counts them in place and only the NEW cards join the Gems grid. The cards already on
+   screen keep their DOM nodes. */
+function onKineticsReady(hero,s){
+  if(S.page!=='heroes'||S.cur!==hero||!S.catalog)return;
+  const k=J(s)||[];const old=S.catalog.kinetics||[];
+  const keyOf=x=>x?(x.name||x.gem_key||''):'';
+  const okeys=old.map(keyOf),nkeys=k.map(keyOf);
+  if(okeys.join('\u0001')===nkeys.join('\u0001'))return;
+  if(nkeys.length<okeys.length)return;        // the merged answer never shrinks - ignore a shorter one
+  const omap={};old.forEach(x=>omap[keyOf(x)]=x);
+  let grown=0,changed=false;
+  k.forEach(x=>{const kk=keyOf(x);if(!kk)changed=true;else if(!(kk in omap))grown++;else if(JSON.stringify(omap[kk])!==JSON.stringify(x))changed=true});
+  S.catalog.kinetics=k;
+  const c=S.catalog,ng=(c.gems||[]).length+(c.kinetics||[]).length+(c.color_gem?1:0);
+  const seg=$('hseg'),gseg=seg?seg.querySelector('.s[data-v="gems"]'):null;
+  if(gseg){const nb=gseg.querySelector('.n');if(nb&&nb.textContent!==String(ng))nb.textContent=ng}
+  else if(seg&&ng>0)seg.insertAdjacentHTML('beforeend','<div class="s" data-act="group" data-v="gems">'+esc(t('gems'))+'<span class="n">'+ng+'</span>');
+  if(S.group!=='gems')return;                 // elsewhere on the page: the badge was the only visible part
+  const KIN_ICON='econ/sockets/gem_animation';
+  const shape=x=>({name:x.name,display_name:x.display_name,is_kinetic:true,icon_path:KIN_ICON,activities:x.activities,carriers:x.carriers||[],rarity:''});
+  const pure=!changed&&grown===k.length-old.length,grid=$('gkin');
+  if(pure&&grid&&grown){                      // an addition: the new cards join, nothing drawn is touched
+    const ql=(S.hs||'').toLowerCase();
+    const fresh=k.filter(x=>{const kk=keyOf(x);return kk&&!(kk in omap)}).map(shape).filter(x=>!ql||nameOf(x).toLowerCase().indexOf(ql)>=0);
+    if(fresh.length)fillGrid(grid,fresh,'kinetic:'+S.cur);
+  }else drawHeroBody();                       // anything else: redraw ONLY the body, never the whole page
 }
 const slotCount=slot=>(S.counts.slots||{})[S.cur+'::'+slot]||0;
 function slotChips(){
@@ -1177,7 +1221,10 @@ function renderHero(o){
   let h='<div class="dhead"><button class="btn" data-act="back">'+ic('i-back','sm')+esc(t('heroes'))+'</button>'+ph('hero',hd)+'<div><h1>'+esc(hd.display_name)+'</h1><div class="meta"><span class="mods" id="modsBadge" style="'+(total?'':'display:none')+'">'+(total?esc(t('modsApplied',{n:total})):'')+'</span></div></div></div>';
   if(!c){$('p-heroes').innerHTML=h+'<div class="empty">'+esc(t('loading'))+'</div>';lazy($('p-heroes'));return}
   let nc=0;c.slots.forEach(g=>{nc+=g.items.length});
-  const ng=(c.gems||[]).length+(c.kinetics||[]).length;
+  /* the colour palette (color_gem) counts as gem content too - a hero whose only
+     gem feature is the palette (Techies: no kinetic gems, an arcana that takes a colour)
+     still gets its Gems tab */
+  const ng=(c.gems||[]).length+(c.kinetics||[]).length+(c.color_gem?1:0);
   const groups=[['cosmetics','cosmetics',nc],['arcanas','arcana',c.arcanas.length],['personas','persona',c.personas.length],['gems','gems',ng]].filter(g=>g[2]>0);
   if(!groups.length){$('p-heroes').innerHTML=h+emptyState('i-box','nothingHero','nothingHeroD');return}
   if(!groups.some(g=>g[0]===S.group))S.group=groups[0][0];
@@ -1185,7 +1232,7 @@ function renderHero(o){
   h+='<div class="tbar"><input class="search" id="hs" data-inp="hs" placeholder="'+esc(t('heroSearch'))+'" value="'+esc(S.hs)+'" style="min-width:210px">'+toolbar()+'</div>';
   if(S.group==='cosmetics')h+='<div class="chips" id="slotchips" style="margin:0 0 2px">'+slotChips()+'</div>';
   h+='<div id="hbody"></div>';
-    const pg=$('p-heroes');pg.innerHTML=h;lazy(pg);drawHeroBody();raf(()=>syncGliders(pg,true));
+    const pg=$('p-heroes');pg.innerHTML=h;lazy(pg);drawHeroBody();
 
 }
 function drawHeroBody(){
@@ -1209,7 +1256,10 @@ function drawHeroBody(){
         any=true;body.insertAdjacentHTML('beforeend','<div class="slothead" style="margin-top:'+(c.color_gem?'14px':'0')+'">'+esc(t('gemColorsHead'))+'</div><div class="igrid d-'+S.dens+'" id="gs0"></div>');
         fillGrid($('gs0'),list,cx)
       }
-      const ks=(c.kinetics||[]).map(k=>({name:k.name,display_name:k.display_name,is_kinetic:true,activities:k.activities,rarity:''}));
+      /* every kinetic card carries the game's own kinetic-gem picture - ONE icon for
+         all of them, asked once and shared (the backend serves it under item_kinetic_gem_icon) */
+      const KIN_ICON='econ/sockets/gem_animation';
+      const ks=(c.kinetics||[]).map(k=>({name:k.name,display_name:k.display_name,is_kinetic:true,icon_path:KIN_ICON,activities:k.activities,carriers:k.carriers||[],rarity:''}));
       const klist=prepare(ks,S.hs);
       if(klist.length){
         any=true;body.insertAdjacentHTML('beforeend','<div class="slothead" style="margin-top:14px">'+esc(t('kinHeader'))+'</div><div class="sub" style="margin:-4px 0 8px">'+esc(t('kineticHint'))+'</div><div class="igrid d-'+S.dens+'" id="gkin"></div>');
@@ -1232,7 +1282,6 @@ function renderExtras(o){
     let h=head('i-extras',t('extras'),t('extrasSub'))+'<div class="gtabs" id="exgtabs">'+G.map(g=>{const k=grpCount(g);return '<div class="gtab'+(g.id===S.grp?' on':'')+'" data-act="grp" data-v="'+g.id+'">'+esc(t('grp_'+g.id))+(k?'<span class="ct" style="margin-left:2px;background:#000;color:#fff;min-width:15px;height:15px;border-radius:8px;display:grid;place-items:center;font-size:9.5px;padding:0 4px">'+k+'</span>':'')+'</div>'}).join('')+'</div>'
       +'<div class="chips" id="catchips" style="margin-bottom:10px">'+catChips()+'</div>';
     pg.innerHTML=h+'<div class="tbar"><input class="search" id="cq" placeholder="'+esc(t('search'))+'" data-inp="eq" value="'+esc(S.eq)+'">'+toolbar()+'<span class="sub" id="ccount" style="margin:0"></span></div><div class="igrid d-'+S.dens+'" id="cgrid"><div class="empty">'+esc(t('loading'))+'</div></div>';
-    raf(()=>syncGliders(pg,true));
     cham.get_category_items(S.cat).then(s=>{S.catItems=J(s)||[];S.catItems.forEach(x=>{S.regCat[x.name]=S.cat});drawCat()});
 
 
@@ -1255,7 +1304,7 @@ function renderFavs(){
     const g=$('favgrid');if(g){S.rt++;l.forEach(x=>{if(!S.regCat[x.name]&&!x.used_by_hero)S.regCat[x.name]=S.cat});
       fillGrid(g,l,'x');g.querySelectorAll('.card').forEach(()=>{});
       // contexts differ per item, so patch them after the first frame
-      raf(()=>g.querySelectorAll('.card').forEach(c=>{const n=c.getAttribute('data-n'),x=S.reg[n];c.setAttribute('data-ctx',x&&x.used_by_hero?('hero:'+x.used_by_hero):('cat:'+(S.regCat[n]||S.cat)))}));}
+      raf(()=>g.querySelectorAll('.card').forEach(c=>{const n=c.getAttribute('data-n'),x=S.reg[n];c.setAttribute('data-ctx',x&&x.used_by_hero?('hero:'+x.used_by_hero):('cat:'+((x&&x.category)||S.regCat[n]||S.cat)))}));}
   });
 }
 
@@ -1271,7 +1320,6 @@ function renderWorld(){
    +'<div class="frow"><div class="l">'+esc(t('bgDim'))+'</div><div class="row"><input type="range" id="bgdim" min="0" max="90" step="5" data-inp="bgdim"><span class="sub" id="bgdimv" style="margin:0;min-width:34px">10%</span></div></div></div></div>';
   cham.get_river_colors().then(s=>{const l=J(s)||[],cur=S.active.river_color||'default',el=$('riv');if(!el)return;
     el.innerHTML=l.map(c=>'<span class="chip'+((cur||'default')===c?' on':'')+'" data-act="river" data-v="'+esc(c)+'">'+esc(riverLabel(c))+'</span>').join('');
-    syncGliders(el,true);
   });
   cham.get_background_state().then(s=>{const d=J(s)||{};if(!$('bgff'))return;
     $('bgff').textContent=d.ffmpeg?t('bgFfOk'):t('bgFfNo');
@@ -1320,7 +1368,6 @@ function renderLaunch(){
 
 /* ================= settings ================= */
 const sw=(id,on)=>'<div class="sw'+(on?' on':'')+'" data-act="sw" data-id="'+id+'"></div>';
-const sel3_old=(act,cur,opts)=>'<select data-act="'+act+'">'+opts.map(o=>'<option value="'+o[0]+'"'+(o[0]===cur?' selected':'')+'>'+esc(t(o[1]))+'</option>').join('')+'</select>';
 const sel3=(act,cur,opts)=>{
   const has=opts.some(o=>o[0]===cur);
   return '<div class="sgm" data-act="'+act+'" data-val="'+esc(cur)+'"><i class="thumb"></i>'+
@@ -1453,7 +1500,7 @@ document.addEventListener('click',e=>{
     case 'gohero':S.cur=null;go('heroes');break;
     case 'gocat':go('extras');break;
     case 'shuffle':S.featured=[];renderHome();break;
-    case 'back':S.cur=null;S.catalog=null;S.page='extras';go('heroes');break;
+    case 'back':S.cur=null;S.catalog=null;go('heroes');break;
     case 'group':{
       if(S.group===v)break;
       S.group=v;S.slot='all';S.hs='';
@@ -1464,7 +1511,6 @@ document.addEventListener('click',e=>{
       if(S.slot===v)break;
       S.slot=v;
       tt.parentNode.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x===tt));
-      syncGliders(tt.parentNode,false);
       drawHeroBody();
     }break;
     case 'grp':{
@@ -1473,9 +1519,8 @@ document.addEventListener('click',e=>{
       const cur=S.cats.filter(g=>g.id===v)[0];
       S.cat=cur&&cur.cats[0]?cur.cats[0].id:'';
       tt.parentNode.querySelectorAll('.gtab').forEach(x=>x.classList.toggle('on',x===tt));
-      syncGliders(tt.parentNode,false);
       const cc=$('catchips');
-      if(cc){delete _gPos['catchips'];cc.innerHTML=catChips();raf(()=>syncGliders(cc,true))}
+      if(cc){cc.innerHTML=catChips()}
       const cg=$('cgrid');if(cg)cg.innerHTML='<div class="empty">'+esc(t('loading'))+'</div>';
       cham.get_category_items(S.cat).then(s=>{S.catItems=J(s)||[];S.catItems.forEach(x=>{S.regCat[x.name]=S.cat});drawCat()});
     }break;
@@ -1483,14 +1528,12 @@ document.addEventListener('click',e=>{
       if(S.cat===v)break;
       S.cat=v;S.eq='';
       tt.parentNode.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x===tt));
-      syncGliders(tt.parentNode,false);
       const cg=$('cgrid');if(cg)cg.innerHTML='<div class="empty">'+esc(t('loading'))+'</div>';
       cham.get_category_items(S.cat).then(s=>{S.catItems=J(s)||[];S.catItems.forEach(x=>{S.regCat[x.name]=S.cat});drawCat()});
     }break;
 
     case 'dens':{
       setDens(v);
-      syncGliders(tt.parentNode,false);
     }break;
 
     case 'sort':break;
@@ -1599,7 +1642,7 @@ function modPill(){cham.get_status().then(s=>{const st=J(s)||{};const u=$('upd')
   const cv=$('particles'),cx=cv.getContext('2d'),P=[];let W=0,H=0;
   for(let i=0;i<34;i++)P.push({x:Math.random(),y:Math.random(),r:Math.random()*1.3+.4,a:Math.random()*.2+.05});
   function paint(){cx.clearRect(0,0,W,H);P.forEach(p=>{cx.beginPath();cx.arc(p.x*W,p.y*H,p.r,0,6.283);cx.fillStyle='rgba(255,255,255,'+p.a+')';cx.fill()})}
-  const size=()=>{W=cv.width=cv.offsetWidth;H=cv.height=cv.offsetHeight;paint();placeThumbs(document);moveNavPill(S.page,true);syncGliders(document,true)};
+  const size=()=>{W=cv.width=cv.offsetWidth;H=cv.height=cv.offsetHeight;paint();placeThumbs(document);moveNavPill(S.page,true)};
   size();window.addEventListener('resize',size);
 })();
 
@@ -1648,13 +1691,17 @@ new QWebChannel(qt.webChannelTransport,ch=>{
     else if(/^(Done|Selected|Settings saved|Restored|Launching|Style)/.test(m))toast(m,'ok');
     if(!S.ready)loadStatus(m);
   });
-  cham.applyResult.connect(ok=>{if(ok)cham.star_check().then(show=>{if(show)$('starbar').classList.add('on')});rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok);toast(ok?t('applied'):t('applyFail'),ok?'ok':'err');modPill();if(S.page==='settings')renderSettings()});
+  cham.applyResult.connect(ok=>{if(ok)cham.star_check().then(show=>{if(show)$('starbar').classList.add('on')});rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok);toast(ok?t('applied'):t('applyFail'),ok?'ok':'err');modPill();if(S.page==='settings')renderSettings();
+    /* an Apply that "succeeded" but left picks unbuilt is said out loud,
+       right here - not only in Settings > Build report */
+    if(ok)cham.get_build_report().then(s=>{const r=J(s)||{};const bad=(r.overrides||[]).filter(o=>o.error);if(bad.length)toast(t('someNotApplied',{n:bad.length}),'err')})});
   cham.dbLoaded.connect(ok=>{if(ok){L.target=Math.max(L.target,96);setTimeout(onReady,180)}else{loadFinish(false)}});
   cham.iconReady.connect(onIconReady);
+  cham.kineticsReady.connect(onKineticsReady);
   cham.updateChecked.connect(r=>{const d=J(r)||{};if(d.available){S.newV=d.latest;const n=$('newv');n.setAttribute('data-url',d.url);n.style.opacity='1';n.style.pointerEvents='auto';n.style.transform='translate(-50%,0)';drawNewV()}});
   cham.check_update();
   cham.progressChanged.connect(onProgress);
-  $('ver').textContent='v16.0.6';
+  $('ver').textContent='v16.0.8';
   (function poll(){cham.get_status().then(s=>{const st=J(s)||{};if(st.version)$('ver').textContent='v'+st.version;if(st.status==='ready')onReady();else setTimeout(poll,500)})})();
 });
 </script>

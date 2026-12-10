@@ -35,6 +35,7 @@ from .iconsrc import choose_icon_path
 from .rpc import DiscordRPC
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
+import queue
 
 
 def _clean(v) -> str:
@@ -48,8 +49,14 @@ class ChameleonBridge(QObject):
     dbLoaded = Signal(bool)
     applyResult = Signal(bool)
     iconReady = Signal(str, str)
+    # (hero_name, json list) - a hero page's kinetic gems once the hero's own model has
+    # been read in the background. The FIRST answer of get_hero_catalog is instant and
+    # may lack the model's own gems; when the background read finishes, this fires with
+    # the complete list and the page shows them.
+    kineticsReady = Signal(str, str)
     progressChanged = Signal(int, str, str)
     launchResult = Signal(bool)
+    _kineticsComputed = Signal(str, str)        # internal: worker thread -> GUI thread
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +67,51 @@ class ChameleonBridge(QObject):
         self.preset_manager = PresetManager()
         self.config = DEFAULT_CONFIG.copy()
         self._db_ready = False
+        # one model read at a time, only for heroes the user actually opened, on a worker
+        # thread - never on the window thread (see get_hero_catalog)
+        self._kinetics_queue = queue.Queue()
+        self._kinetics_attempted: set = set()
+        self._kinetics_thread_on = False
+        self._kineticsComputed.connect(self._on_kinetics_computed)
+        self._injected_memo = (0.0, False, False)   # get_status memo (timestamp, vpk, stale)
+
+    def _kick_kinetics(self, hero_name):
+        """Ask for the hero's model read in the background (the model is
+        multi-MB and its parse holds the GIL - reading it on the window thread froze the
+        whole interface for seconds on every first hero click). One task per
+        hero, deduplicated per session, never blocking the click that asked."""
+        db = self.database
+        if not db or not getattr(db, "vpk_readers", None):
+            return
+        if not (getattr(db, "hero_models", {}) or {}).get(hero_name):
+            return                  # no model path: nothing a read would add, the other sources answered
+        if db._kinetic_modifiers.get(hero_name) is not None:
+            return                  # already known: the disk cache of an earlier run or an earlier read
+        if hero_name in self._kinetics_attempted:
+            return                  # tried this session already: a miss stays lazy, no read loop
+        self._kinetics_attempted.add(hero_name)
+        if not self._kinetics_thread_on:
+            self._kinetics_thread_on = True
+            threading.Thread(target=self._kinetic_worker_loop, daemon=True).start()
+        self._kinetics_queue.put(hero_name)
+
+    def _kinetic_worker_loop(self):
+        while True:
+            hero = self._kinetics_queue.get()
+            db = self.database
+            if not db:
+                continue
+            try:
+                db._hero_model_modifiers(hero)     # the heavy read: worker thread, not the window
+                kins = db.hero_kinetics(hero)       # now served from the memory cache
+                if kins:
+                    self._kineticsComputed.emit(hero, json.dumps(kins))
+            except Exception as ex:
+                log.warning("kinetic worker: %s: %s", hero, ex)
+
+    @Slot(str, str)
+    def _on_kinetics_computed(self, hero, payload):
+        self.kineticsReady.emit(hero, payload)
 
     def _connect_icons(self):
         hub = IconManager._hub()
@@ -161,11 +213,21 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def get_favorites(self):
+        # the page needs the item's real catalog category to pick it correctly -
+        # a favorite that is not a hero's item (a courier, a weather pack ...) used to keep
+        # the LAST VIEWED category as its pick context, and picking it failed.
+        cat_of = {}
+        if self.database:
+            for cat, items in getattr(self.database, "categories", {}).items():
+                for n in items:
+                    cat_of.setdefault(n, cat)
         out = []
         for n in (self.config.get("favorites", []) or []):
             it = self.database.items.get(n) if self.database else None
             if it:
-                out.append(self._item_to_dict(it))
+                d = self._item_to_dict(it)
+                d["category"] = cat_of.get(n, "")
+                out.append(d)
         return json.dumps(out)
 
     @Slot(str, result=bool)
@@ -240,8 +302,18 @@ class ChameleonBridge(QObject):
         ap.active_styles.clear()
         for key, item_name in preset.get("overrides", {}).items():
             parts = key.split("::")
-            if parts[0] in ("hero", "bugged", "cat", "gem") and item_name in db.items:
+            if parts[0] == "kinetic":
+                # a registry kinetic pick ("kinetic-<gem>") is not an items_game item: the
+                # applier re-validates it against the hero's own data
+                if ap.apply_kinetic(parts[1] if len(parts) > 1 else "", item_name):
+                    pass
+            elif parts[0] == "bugged" and item_name in db.items:
+                # a bugged-item pick keeps its key (slot inside the key)
                 ap.active_overrides[key] = item_name
+            elif parts[0] in ("hero", "cat") and item_name in db.items:
+                ap.active_overrides[key] = item_name
+            # "gem::" socket-gem picks are NOT restored - the only gems now are
+            # the kinetics (kinetic::) and the colours (gem_colors below, Terrorblade / Techies)
         for k, v in ((preset.get("settings") or {}).get("styles") or {}).items():
             if k in db.items:
                 ap.active_styles[k] = v
@@ -367,9 +439,15 @@ class ChameleonBridge(QObject):
         kind = "music" if names else "announcer"
         if kind == "announcer":
             names = announcer_pack_tokens(raw)
-        files = []
-        for r in db.vpk_readers:
-            files.extend(f for f in r.files if f.startswith(("sounds/music/", "sounds/vo/")))
+        # the game's sound file list is built once and reused (a pack's preview used to
+        # collect every sounds/music + sounds/vo path of every VPK on each click - tens of
+        # thousands of strings copied again and again)
+        files = getattr(self, "_snd_files_cache", None)
+        if files is None:
+            files = []
+            for r in db.vpk_readers:
+                files.extend(f for f in r.files if f.startswith(("sounds/music/", "sounds/vo/")))
+            self._snd_files_cache = files
         hit = find_sound(files, kind, names)
         if not hit:
             return ""
@@ -475,6 +553,10 @@ class ChameleonBridge(QObject):
         if not self.database:
             return "{}"
         cat = self.database.get_hero_catalog(hero_name)
+        # the catalog is answered AT ONCE (the hero's model is never read
+        # here); when the model's own gems are not in the cache yet, a background worker
+        # reads that ONE model and the page gets the rest via kineticsReady.
+        self._kick_kinetics(hero_name)
         short = (hero_name or "").replace("npc_dota_hero_", "")
         gem_set_keys = prismatic_hero_sets(short)
         kinetics = []
@@ -488,9 +570,13 @@ class ChameleonBridge(QObject):
             "arcanas": [self._item_to_dict(i) for i in cat["arcanas"]],
             "personas": [self._item_to_dict(i) for i in cat["personas"]],
             "taunts": [],
-            "gems": [self._item_to_dict(i) for i in cat.get("gems", [])],
+            # the Gems tab offers the kinetic REGISTRY gems only (below) - the socket-gem
+            # items are the same kinetics reached another way, so they are not shown twice. The
+            # colour palette (color_gem) is offered only to the heroes whose files can really
+            # take a gem colour - Terrorblade and Techies.
+            "gems": [],
             "kinetics": kinetics,
-            "color_gem": bool(gem_set_keys) or bool(kinetics),
+            "color_gem": bool(gem_set_keys),
             "gem_sets": [prismatic.RECOLOR_SETS[k]["name"] for k in gem_set_keys
                          if k in prismatic.RECOLOR_SETS],
             "gem_color": list(getattr(self.applier, "gem_colors", {}).get(hero_name, ())),
@@ -521,9 +607,7 @@ class ChameleonBridge(QObject):
                 if parts[0] in ("hero", "bugged", "kinetic") and len(parts) >= 3:
                     per_hero[parts[1]] = per_hero.get(parts[1], 0) + 1
                     per_slot[f"{parts[1]}::{parts[2]}"] = per_slot.get(f"{parts[1]}::{parts[2]}", 0) + 1
-                elif parts[0] == "gem" and len(parts) >= 2:
-                    per_hero[parts[1]] = per_hero.get(parts[1], 0) + 1
-                    per_slot[f"{parts[1]}::gem"] = 1
+                # no "gem::" counting - socket gems are no longer a pick kind
         return json.dumps({"heroes": per_hero, "slots": per_slot})
 
     @Slot(result=str)
@@ -539,7 +623,7 @@ class ChameleonBridge(QObject):
     def get_featured(self):
         """Random showcase of arcanas / personas / immortals / legendaries for the Home page
         (the pool itself is database.showcase_items: wearable hero cosmetics only - a taunt,
-        a courier or a loading screen never makes the подборка)."""
+        a courier or a loading screen never makes the showcase)."""
         if not self.database:
             return "[]"
         import random
@@ -593,8 +677,26 @@ class ChameleonBridge(QObject):
         from .common import APP_VERSION
         if not self.database or not self._db_ready:
             return json.dumps({"status": "loading", "items": 0, "heroes": 0, "vpk": False, "dota_path": self.config.get("dota_path", ""), "version": APP_VERSION})
+        # the answer is memoized for two seconds. This is called on every refresh (every
+        # pick) and by the loading poll; each call read gameinfo_branchspecific.gi, stat()ed the
+        # mod pak AND stat()ed the game paks for the staleness check - all on the window thread,
+        # which with a live antivirus stalled the interface for tens of ms. Apply / restore paths
+        # invalidate the memo themselves.
         gi = GameInfoManager(Path(self.config.get("dota_path", "")))
-        return json.dumps({"status": "ready", "items": len(self.database.items), "heroes": len(self.database.heroes), "vpk": (self.applier.is_active() if self.applier else gi.is_injected()) if self.config.get("dota_path") else False, "dota_path": self.config.get("dota_path", ""), "stale": self._is_stale(gi), "version": APP_VERSION})
+        now = time.time()
+        if now - self._injected_memo[0] > 2.0:
+            try:
+                vpk = (self.applier.is_active() if self.applier else gi.is_injected()) \
+                    if self.config.get("dota_path") else False
+            except Exception:
+                vpk = False
+            try:
+                stale = self._is_stale(gi)
+            except Exception:
+                stale = False
+            self._injected_memo = (now, vpk, stale)
+        _, vpk, stale = self._injected_memo
+        return json.dumps({"status": "ready", "items": len(self.database.items), "heroes": len(self.database.heroes), "vpk": vpk, "dota_path": self.config.get("dota_path", ""), "stale": stale, "version": APP_VERSION})
 
     def _is_stale(self, gi) -> bool:
         """The mod is registered but Dota was updated since the last Apply -> it must be applied again."""
@@ -626,6 +728,10 @@ class ChameleonBridge(QObject):
     def get_item_icon(self, combined_name, icon_path, size):
         item_name = combined_name.split("@@@")[0]
         it = self.database.items.get(item_name) if self.database else None
+        if it is None and item_name.startswith("kinetic-"):
+            # a kinetic registry gem - the ONE standard gem icon everywhere, and never
+            # the web (the registry name is no item on the market)
+            return IconManager.request("item", item_name, _clean(icon_path), size)[1]
         # the web sources (the market, the wiki) are English-only: a localized name never finds
         # a picture there, so the ENGLISH name is what travels - that is why "web loads none"
         web_name = _clean(self.database.english_name(it)) if (it and self.database) else ""
@@ -694,6 +800,7 @@ class ChameleonBridge(QObject):
             finally:
                 sys.setswitchinterval(old_switch)
             self.applyResult.emit(success)
+            self._injected_memo = (0.0, False, False)         # the state pill must re-read the disk now
             # the background failing must be SAID, not silently swallowed (the menu then just
             # keeps the last game, and the user has no idea why)
             try:
@@ -709,6 +816,7 @@ class ChameleonBridge(QObject):
         if not self.applier:
             return
         self.applier.restore()
+        self._injected_memo = (0.0, False, False)         # the state pill must re-read the disk now
         self.statusChanged.emit("Restored.")
 
     @Slot()
@@ -758,12 +866,14 @@ class ChameleonBridge(QObject):
         if not self.applier:
             return
         self.applier.restore()
+        self._injected_memo = (0.0, False, False)         # the state pill must re-read the disk now
         self.statusChanged.emit("Mod deleted, game restored.")
 
     @Slot(float, float, bool, bool)
     def save_hud_settings(self, hud_scale, minimap_scale, pack_resources, show_rarity_colors):
-        self.config["hud_scale"] = hud_scale
-        self.config["minimap_scale"] = minimap_scale
+        # hud_scale / minimap_scale were features removed long ago - the keys were still
+        # written here and then silently dropped by clean_config on every save. Only what exists
+        # is written now; the parameters stay so the page can keep calling it as before.
         self.config["pack_resources"] = pack_resources
         self.config["show_rarity_colors"] = show_rarity_colors
         if self.window:
@@ -835,6 +945,14 @@ class ChameleonBridge(QObject):
             self.config["dota_path"] = p
         if self.window:
             self.window.save_config()
+        # a newly chosen folder loads the database right away - picking the folder in
+        # Settings used to sit dead until the app was restarted by hand.
+        if p and self.window and not getattr(self.window, "database", None):
+            try:
+                self.window.load_database()
+                self.statusChanged.emit("Loading the new Dota 2 folder...")
+            except Exception as ex:
+                log.error(f"reload after path change: {ex}")
         return p
 
     @Slot()

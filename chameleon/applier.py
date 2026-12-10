@@ -184,51 +184,45 @@ class SkinApplier:
     def apply_announcer(self, n): return self.apply_category("announcers", n)
     def apply_mega_kills(self, n): return self.apply_category("mega_kills", n)
 
-    GEM_COLOR_WORDS = ("red", "crimson", "scarlet", "orange", "amber", "yellow", "gold", "golden", "green", "emerald",
-                       "lime", "teal", "cyan", "azure", "blue", "indigo", "violet", "purple", "pink", "magenta",
-                       "black", "white", "silver", "grey", "gray", "brown", "bronze", "copper", "verdant", "azure")
-
     def apply_gem(self, hero_name, item_name):
-        """Socket gem effects for a hero's arcana (Terrorblade, Techies ...): one gem per hero.
-        A KINETIC socket gem whose gem the game's own registry knows is applied the registry way
-        (the hero's model with the gem's animations set free) - the same thing the game does
-        with the gem socketed, and it holds in every match mode."""
+        """
+        a socket-gem item is applied ONLY as the kinetic registry gem it names
+        ("Kinetic: Silent Ripper" -> the registry way: the hero's model with the gem's
+        animations set free). Prismatic / ethereal / unusual / autograph gems are NOT offered
+        any more - they change nothing as a file mod; a colour is the palette card
+        (Terrorblade and Techies only)."""
         if item_name not in self.database.categories.get("gems", {}):
             return False
         gem = self.database.items.get(item_name)
-        entry = None
-        if gem is not None:
-            try:
-                self.database._ensure_kinetic_registry()      # may be lazy after a JSON load
-            except Exception:
-                pass
-            label = f"{gem.localized_name or gem.name}"
-            entry = kinetic_mod.registry_entry_for(label, getattr(self.database, "kinetic_registry", None) or {})
-        if entry is not None:
-            return self.apply_kinetic(hero_name, "kinetic-" + entry["name"].lower())
-        key = f"gem::{hero_name}::socket"
-        self.active_overrides.pop(key, None)
-        self.active_overrides[key] = item_name
-        self._gem_styles(hero_name, item_name)
-        self.gem_colors.pop(hero_name, None)          # a picked gem and a custom colour exclude each other
-        return True
+        if gem is None:
+            return False
+        try:
+            self.database._ensure_kinetic_registry()      # may be lazy after a JSON load
+        except Exception:
+            pass
+        label = f"{gem.localized_name or gem.name}"
+        entry = kinetic_mod.registry_entry_for(label, getattr(self.database, "kinetic_registry", None) or {})
+        if entry is None:
+            return False                     # not a kinetic gem: not implemented as a mod
+        return self.apply_kinetic(hero_name, "kinetic-" + str(entry["name"]).lower())
 
     def apply_kinetic(self, hero_name: str, pick_name: str) -> bool:
-        """One of the game's real kinetic gems (items_game's registry) for a hero: the hero's
-        model is rebuilt with the gem's animations made the ones it plays, under the model's own
-        path - a pure file replacement, no items_game edit, nothing to load but the model.
-        A gem that only changes a TAUNT is refused: a taunt plays only while one is equipped."""
+        """
+        One of the game's real kinetic gems (items_game's registry) for a hero: the hero's
+        model - and, when the gem shipped inside a cosmetic (Terrorblade's arcana "abysm",
+        Kunkka's BladeBiter), THAT item's model too - is rebuilt with the gem's animations made
+        the ones it plays, under the models' own paths: a pure file replacement, no items_game
+        edit. A gem is accepted when the hero really has it (compiled model modifiers, the item
+        that carries the gem's modifier, or the gem's own activity asset naming the hero) - the
+        same three sources the Gems tab offers from, so a pick can never be refused here while
+        being offered there. A gem that only changes a TAUNT is refused: a taunt plays only
+        while one is equipped."""
+        offered = self.database.kinetic_offered_for(hero_name, pick_name)
+        if offered is None:
+            return False
         entry = self.database.kinetic_gem(pick_name)
         if entry is None or kinetic_mod.is_taunt_gem(entry):
             return False
-        model = (self.database.hero_models or {}).get(hero_name, "")
-        if not model:
-            return False
-        # the hero's own model carries one of the gem's modifiers - the only source of truth
-        # (no name table; when the model could not be read yet the pick is refused and the
-        # Gems tab keeps the gem out until the read succeeds)
-        if not kinetic_mod.gem_supported(entry, self.database._hero_model_modifiers(hero_name) or set()):
-            return False                      # this hero's model does not carry the gem's animations
         self.active_overrides.pop(f"gem::{hero_name}::socket", None)
         key = f"kinetic::{hero_name}::{pick_name}"
         self.active_overrides.pop(key, None)
@@ -262,29 +256,9 @@ class SkinApplier:
     def clear_gem_color(self, hero_name: str) -> bool:
         return self.gem_colors.pop(hero_name, None) is not None
 
-    def _gem_styles(self, hero: str, gem_name: str):
-        """
-        The gem's colour is inherited by the hero's arcana: its style whose name matches the gem
-        (Abysm, Summer Warmth, a prismatic colour word ...). The arcana is equipped for the gem when it
-        was not chosen yet, so a colour gem alone really recolors the hero.
-        """
-        gem = self.database.items.get(gem_name)
-        gem_hay = f"{gem_name} {gem.localized_name if gem else ''} {self.database.gem_color(gem) if gem else ''}".lower()
-        words = {w for w in re.findall(r"[a-z]{3,}", gem_hay) if w not in ("gem", "gems")}
-        colors = {w for w in self.GEM_COLOR_WORDS if w in gem_hay}
-        if not words and not colors:
-            return
-        hero_arcana = self._hero_arcana(hero)
-        if not hero_arcana:
-            return
-        # a colour gem always sockets into the arcana: equip it even when no style name matches
-        if colors or words:
-            self._equip_arcana(hero, hero_arcana)
-        for st in hero_arcana.styles or []:
-            style_low = str(st.name).lower()
-            if any(c in style_low for c in colors) or any(w in style_low for w in words):
-                self.active_styles[hero_arcana.name] = st.style_id
-                return
+    # _gem_styles (the socket-gem -> arcana style guess) is gone with the socket
+    # gems: the only gem a socket item can stand for now is a kinetic one, and a colour is the
+    # palette card - it equips the arcana and picks the style itself (apply_gem_color).
 
     def _hero_arcana(self, hero: str):
         """The hero's most relevant arcana (an equipped one first, else the first with styles, else the first)."""
@@ -395,12 +369,64 @@ class SkinApplier:
 
     # ================================================================== items_game
     def _load_items_game(self):
+        """The parsed items_game tree: parsed once per file version and then served from
+        a pickle snapshot - in memory AND on disk (the build MUTATES the tree, so every commit
+        needs a fresh copy; an unpickle round trip is many times faster than re-parsing the
+        ~50 MB text, which used to happen on the first Apply of every session)."""
+        import pickle
         path = CACHE_DIR / "items_game.txt"
         if not path.exists():
             return None
-        data = KeyValueParser(path.read_text(encoding="utf-8", errors="ignore")).parse()
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        cached = getattr(self, "_items_game_cache", None)
+        if cached is not None and cached[0] == stamp and stamp is not None:
+            try:
+                return pickle.loads(cached[1])
+            except Exception:
+                pass                                    # a stale/broken snapshot: re-parse below
+        if stamp is not None:
+            try:                                         # a previous session may have left the
+                snap = CACHE_DIR / "items_game_snapshot.bin"   # parsed tree right here (same stamp)
+                if snap.exists():
+                    raw = snap.read_bytes()
+                    disk_stamp, disk_tree = pickle.loads(raw)
+                    if disk_stamp == stamp:
+                        # the in-memory blob keeps its ONE shape - pickle of `loaded` itself -
+                        # so the next commit's memory hit unpacks the same 4-tuple as a fresh parse
+                        self._items_game_cache = (stamp, pickle.dumps(disk_tree, pickle.HIGHEST_PROTOCOL))
+                        return disk_tree                # plain dicts/lists: nothing version-specific
+            except Exception:
+                pass
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        data = KeyValueParser(text).parse()
         root = data.get("items_game", data)
-        return data, root, root.get("items", {}), root.get("prefabs", {})
+        items = root.get("items", {})
+        if not items:
+            # trimmed / hand-edited items_game.txt without the "items_game"/"items"
+            # wrappers: numeric root blocks are the items (see database._parse_items_game)
+            items = {k: v for k, v in root.items() if isinstance(root, dict)
+                     and k.isdigit() and isinstance(v, dict)}
+        loaded = (data, root, items, root.get("prefabs", {}))
+        if stamp is not None:
+            blob = None
+            try:
+                blob = pickle.dumps(loaded, pickle.HIGHEST_PROTOCOL)
+            except Exception:
+                blob = None
+            if blob is not None:
+                self._items_game_cache = (stamp, blob)
+                try:                                     # best effort: the snapshot is an optimization,
+                    tmp = CACHE_DIR / "items_game_snapshot.bin.tmp"   # never a dependency
+                    with open(tmp, "wb") as f:
+                        pickle.dump((stamp, loaded), f, pickle.HIGHEST_PROTOCOL)
+                    tmp.replace(CACHE_DIR / "items_game_snapshot.bin")
+                except Exception:
+                    pass
+        return loaded
 
     @staticmethod
     def _hero_defaults(items: dict) -> Dict[str, Dict[str, List[str]]]:
@@ -422,7 +448,8 @@ class SkinApplier:
         raw = items.get(str(item.item_id))
         if not isinstance(raw, dict):
             return None
-        return flatten_style(resolve_prefabs(raw, prefabs), self.active_styles.get(item_name))
+        # _fresh: resolve_prefabs() always returns a private tree - no second deepcopy needed
+        return flatten_style(resolve_prefabs(raw, prefabs), self.active_styles.get(item_name), _fresh=True)
 
     # ---- stock paths: keep models after a reconnect (technique of Dota2 Mod Manager) ----
     # The server names the STOCK model paths; after a reconnect the client only loads those. So the chosen model is written under
@@ -582,8 +609,14 @@ class SkinApplier:
                 continue
             old_c, new_c = idx.resolve(normalise_path(old)), idx.resolve(normalise_path(new))
             if old_c and new_c and old_c != new_c:
-                self._swap_pairs[old_c] = new_c
-                del vis[k]                      # the file swap replaces the modifier
+                # the replacement must really be READABLE: a swap registered whose file cannot
+                # be extracted would delete the item's own model modifier and then write
+                # nothing - the pick would report success and change nothing in game
+                if idx.read(new_c):
+                    self._swap_pairs[old_c] = new_c
+                    del vis[k]                  # the file swap replaces the modifier
+                else:
+                    log.warning("model swap kept as a modifier: %s is not readable", new_c)
         return src
 
     def _override_item(self, default: dict, src: dict, hero_scoped: bool) -> dict:
@@ -593,21 +626,32 @@ class SkinApplier:
             if looks_like_resource(stock) and looks_like_resource(paid) and normalise_path(stock) != normalise_path(paid):
                 idx = self._base_index()
                 sc, pc = idx.resolve(normalise_path(stock)), idx.resolve(normalise_path(paid))
-                if sc and pc:
+                if sc and pc and idx.read(pc):
+                    # the replacement model must be READABLE too: a swap whose file cannot be
+                    # extracted would point the default at the stock path and then write nothing
+                    # - the pick would report success and change nothing in game
                     self._swap_pairs[sc] = pc
                     res["model_player"] = stock   # stock path stays; its file now holds the chosen model
                     vis = src.get("visuals") or {}
                     if not any(is_modifier_key(k) and isinstance(v, dict) for k, v in vis.items()):
                         return default            # nothing else to change: the file swap alone is the whole mod (no items_game needed)
+                elif sc and pc:
+                    log.warning("model swap skipped: %s is not readable", pc)
         self._data_changed = True
         return res
 
     def _stock_files(self) -> Dict[str, bytes]:
         idx, out = self._base_index(), {}
+        self._failed_swaps: List[Tuple[str, str]] = []
         for old_c, new_c in self._swap_pairs.items():
             got = idx.read(new_c)
             if got:
                 out[old_c] = got[1]
+            else:
+                # a swap whose file could not be read must be SAID, not silently skipped:
+                # the pick whose modifier was pruned for it would do nothing in game
+                self._failed_swaps.append((old_c, new_c))
+                log.warning("stock swap %s <- %s: the replacement could not be read", old_c, new_c)
         return out
 
     def _generate_modified_items_game(self) -> Tuple[str, Dict[str, str]]:
@@ -622,9 +666,13 @@ class SkinApplier:
         self._generated_sounds: Dict[str, bytes] = {}   # rebuilt .vsndevts_c scripts (announcers)
         self._kinetic_models: Dict[str, bytes] = {}      # hero models patched for kinetic gems
         kinetic_by_hero: Dict[str, List[dict]] = {}
+        kinetic_carriers: Dict[str, List[dict]] = {}    # the models of items that ship the gem
         courier_fx: List[Tuple[str, str, dict]] = []
         courier_ids: List[str] = []
         resolver = self.database.slot_resolver
+        # shared between every find_default_ids call of THIS build - the default-entry
+        # scan of all ~30k items happens once, not once per catalog pick
+        defaults_cache: dict = {}
 
         # A persona renders its OWN slots (weapon_persona_1 ...), not the hero's base ones: while
         # one is on, a pick for a base slot (weapon, head ...) is written over the persona's
@@ -662,17 +710,25 @@ class SkinApplier:
             kind = parts[0]
             if kind == "kinetic":
                 # a kinetic pick is not an item: it names a gem of the game's own registry, and
-                # the whole mod for it is the hero's patched model (handled below the loop)
+                # the whole mod for it is the patched model(s) (handled below the loop)
                 hero = parts[1] if len(parts) > 1 else ""
                 entry = self.database.kinetic_gem(item_name)
-                model = (self.database.hero_models or {}).get(hero, "")
-                if entry is None or not model:
+                if entry is None or kinetic_mod.is_taunt_gem(entry):
                     report.append({"key": key, "item": item_name,
                                    "error": "this kinetic gem is not in the game's data"})
                     continue
                 kinetic_by_hero.setdefault(hero, []).append(entry)
+                # the models of the cosmetics the gem shipped inside (the arcana / immortal):
+                # the gem's animations live THERE, not in the hero's stock model
+                offered = self.database.kinetic_offered_for(hero, item_name) or {}
+                for car in (offered.get("carriers") or []):
+                    if car.get("model"):
+                        kinetic_carriers.setdefault(hero, []).append(car)
                 acts = sorted({a for a, _m in entry.get("activities", [])})
-                record(key, item_name, [], {"visuals": {}}, hero, {"kinetic": ", ".join(acts)})
+                via = offered.get("via", "model")
+                record(key, item_name, [], {"visuals": {}}, hero,
+                       {"kinetic": ", ".join(acts), "kinetic_via": via,
+                        "kinetic_carriers": [c["item"] for c in (offered.get("carriers") or [])]})
                 continue
             src = self._source_block(item_name, items, prefabs)
             if src is None:
@@ -729,13 +785,26 @@ class SkinApplier:
                     if used != slot and slot != CARRIER_SLOT and not note:
                         note = f"hero has no '{slot}' default - applied through its '{used}' default item"
                 else:
-                    # no default item for this slot: attach the item's effects/animations/model swap to the hero's
-                    # main default item instead of silently dropping it (this is why some arcanas "did nothing")
-                    carrier = self._taunt_carrier(hero)
-                    if carrier:
-                        n = self._m(items[carrier], src.get("visuals", {}))
-                        ids = [carrier]
-                        note = f"no default for '{slot}': {n} modifier(s) attached to default item #{carrier}"
+                    # no default item for this slot. The old fallback merged the
+                    # pick's VISUALS onto the hero's weapon default - the item's own model never
+                    # showed, and the pick reported success while doing nothing. A real default
+                    # entry for THIS hero+slot is created instead (the same way a persona default
+                    # is), so the item is worn outright; the carrier merge survives only as the
+                    # last resort (no slot to create for at all).
+                    if used and looks_like_loadout_slot(used) and not is_persona_part_slot(used) \
+                            and used != CARRIER_SLOT and used not in NON_LOADOUT_SLOTS:
+                        try:
+                            new_id = self._create_hero_default(items, hero, used, src)
+                            ids = [new_id]
+                            note = f"no default for '{slot}': created default item #{new_id} for it - the item is worn in its own slot"
+                        except Exception as ex:
+                            log.warning("default for %s/%s not created: %s", hero, slot, ex)
+                    if not ids:
+                        carrier = self._taunt_carrier(hero)
+                        if carrier:
+                            n = self._m(items[carrier], src.get("visuals", {}))
+                            ids = [carrier]
+                            note = f"no default for '{slot}': {n} modifier(s) attached to default item #{carrier}"
                 if ids and item and (item.is_arcana or item.is_persona):
                     model = entity_model(src.get("visuals", {}), hero)
                     if model:
@@ -747,25 +816,19 @@ class SkinApplier:
                     report[-1]["note"] = note
 
             elif kind == "gem" and len(parts) >= 2:
-                hero = parts[1]
-                carrier = self._taunt_carrier(hero)
-                gem = self.database.items.get(item_name)
-                word = self.database.gem_word(gem) if gem else ""
-                vis = dict(src.get("visuals", {}) or {})
-                vis.update(self.database.hero_gem_mods(hero, word) if word else {})
-                n = self._m(items[carrier], vis) if carrier else 0
-                record(key, item_name, [carrier] if carrier else [], src, hero)
-                if not carrier or not n:
-                    report[-1]["error"] = "this hero has nothing that changes with this gem" if carrier else "hero has no default item to carry the gem"
-                else:
-                    report[-1]["note"] = f"{word or 'gem'}: {n} modifier(s) of the hero's own items switched on"
+                # socket gems are no longer applied (only the KINETIC registry
+                # gems are, as kinetic:: picks). A gem:: key can only be a leftover of an old
+                # save: it is reported and skipped, never built.
+                report.append({"key": key, "item": item_name,
+                               "error": "socket gems are no longer applied - pick the gem on the Gems tab "
+                                        "(kinetics) or set a colour on the palette (Terrorblade / Techies)"})
             elif kind == "cat" and len(parts) >= 3 and parts[1] == "courier_effects":
                 courier_fx.append((key, item_name, src))      # attached to the courier itself, after the courier skin is applied
 
             elif kind == "cat" and len(parts) >= 3:
                 cat = parts[1]
                 own = items.get(str(item.item_id), {}) if item else {}
-                ids = find_default_ids(items, resolve_prefabs(own, prefabs), prefabs)
+                ids = find_default_ids(items, resolve_prefabs(own, prefabs), prefabs, defaults_cache)
                 mode = self.config.get("default_mode", "auto")
                 notes: List[str] = []
                 if cat in ("announcers", "mega_kills", "cursors", "shaders", "emblems") and mode != "create":
@@ -812,7 +875,7 @@ class SkinApplier:
                 report.append({"key": key, "item": item_name, "error": "unknown override kind"})
 
         for key, item_name, src in courier_fx:
-            cids = list(dict.fromkeys(find_default_ids(items, {"prefab": "courier", "item_slot": "courier"}, prefabs) + courier_ids))
+            cids = list(dict.fromkeys(find_default_ids(items, {"prefab": "courier", "item_slot": "courier"}, prefabs, defaults_cache) + courier_ids))
             n = sum(self._m(items[c], src.get("visuals", {})) for c in cids)
             record(key, item_name, cids, src)
             if not cids:
@@ -822,28 +885,64 @@ class SkinApplier:
             else:
                 report[-1]["note"] = f"attached to the courier itself ({n} modifier(s)), like a built-in gem"
 
-        # ---- the kinetic gems: one model read per hero, every gem's animations set free in it
+        # ---- the kinetic gems: the hero's model (and the carrier items' models) with every
+        # gem's animations set free in them
         for hero, entries in kinetic_by_hero.items():
             model = (self.database.hero_models or {}).get(hero, "")
+            extra = {c.get("model", ""): c.get("model", "") for c in kinetic_carriers.get(hero, ())
+                     if c.get("model")}
             try:
-                files = kinetic_mod.kinetic_files(self._base_index(), model, entries)
+                files = kinetic_mod.kinetic_files(self._base_index(), model, entries, extra)
+                if not files:
+                    # a kinetic pick that changed nothing is NOT "applied" - it
+                    # gets the same red-report treatment as every other silent no-op
+                    for r in report:
+                        if r.get("key", "").startswith(f"kinetic::{hero}::") and not r.get("error"):
+                            r["error"] = "nothing to change on this hero (the gem's animations/effects are not in the game files)"
             except Exception as ex:
                 log.warning("kinetic %s: %s", hero, ex)
-                for r in report:
-                    if r.get("key", "").startswith(f"kinetic::{hero}::"):
-                        r["error"] = f"the hero's model could not be patched: {ex}"
-                continue
+                if not extra:
+                    for r in report:
+                        if r.get("key", "").startswith(f"kinetic::{hero}::"):
+                            r["error"] = f"the hero's model could not be patched: {ex}"
+                    continue
+                try:            # the stock model is gone, but the gem's own items' models remain
+                    files = kinetic_mod.kinetic_files(self._base_index(), "", entries, extra)
+                    if not files:
+                        # a kinetic pick that changed nothing is NOT "applied" - it
+                        # gets the same red-report treatment as every other silent no-op
+                        for r in report:
+                            if r.get("key", "").startswith(f"kinetic::{hero}::") and not r.get("error"):
+                                r["error"] = "nothing to change on this hero (the gem's animations/effects are not in the game files)"
+                except Exception:
+                    files = {}
             self._kinetic_models.update(files)
             names = ", ".join(sorted({e["name"] for e in entries}))
+            note = ""
+            if files:
+                note = f"{len(files)} model file(s) written under their own paths - " \
+                       f"the gem's animations play without the gem ({names})"
+            else:
+                note = ("the gem's animations are carried by its own item (equip that item for "
+                        f"them): {names}") if extra else f"nothing to patch for {names}"
             for r in report:
-                if r.get("key", "").startswith(f"kinetic::{hero}::"):
-                    r["note"] = (f"{len(files)} model file(s) written under their own paths - "
-                                  f"the gem's animations play without the gem ({names})")
+                if r.get("key", "").startswith(f"kinetic::{hero}::") and not r.get("error"):
+                    # an honest no-change error (set above) is never overwritten
+                    if not files and not extra:
+                        r["error"] = f"the hero's model could not be read from the game files"
+                    else:
+                        r["note"] = note
 
         # ---- prismatic colours of the user's own choosing: every gem-coloured cosmetic follows
         # (the arcana's own set AND the hero's other gem-coloured items - Span of Sorrow,
         # Scythes of Sorrow ... take the very same colour, like they do from one real gem)
         self._generated_colors = {}
+        # the item ids of everything the user picked: a demon form the arcana carries
+        # (the Dreadhunt metamorphosis) is hung and recoloured only when its item is on
+        # (hoisted out of the loop - it does not change per hero)
+        picked_ids = {str(it.item_id) for it in (
+            self.database.items.get(n) for n in self.active_overrides.values())
+            if it is not None}
         for hero, rgb in self.gem_colors.items():
             short = hero.replace("npc_dota_hero_", "")
             sets = hero_sets(short)
@@ -853,11 +952,6 @@ class SkinApplier:
                 continue
             arcana_set = next((k for k in sets if k in prismatic.ARCANA_SETS), "")
             rest = [k for k in sets if k != arcana_set]
-            # the item ids of everything the user picked: a demon form the arcana carries
-            # (the Dreadhunt metamorphosis) is hung and recoloured only when its item is on
-            picked_ids = {str(it.item_id) for it in (
-                self.database.items.get(n) for n in self.active_overrides.values())
-                if it is not None}
             files: Dict[str, bytes] = {}
             failed: List[Tuple[str, str]] = []
             n_colors = 0
@@ -1175,6 +1269,15 @@ class SkinApplier:
                 builder.add_data(data, pth)
             if stock:
                 self.last_report["swapped_files"] = len(stock)   # models, effects ...
+            failed_swaps = getattr(self, "_failed_swaps", None) or []
+            if failed_swaps:
+                # a file swap that could not be read is the difference between "applied" and
+                # "silently did nothing": it goes into the report where the UI shows it
+                self.last_report["failed_swaps"] = [f"{o} <- {n}" for o, n in failed_swaps]
+                for o, n in failed_swaps:
+                    self.last_report.setdefault("overrides", []).append(
+                        {"key": "swap::" + o, "item": o,
+                         "error": f"the replacement file {n} could not be read from the game - the item keeps its own model path"})
             for pth, data in (self._generated_sounds or {}).items():
                 builder.add_data(data, pth)                       # the announcer scripts (the D2PFX layout)
             if self._generated_sounds:
@@ -1309,6 +1412,9 @@ class SkinApplier:
                     ok = self.apply_kinetic(key.split("::")[1], name)
                 elif kind == "hero":
                     ok = self.apply_hero_skin(key.split("::")[1], name)
+                elif kind == "bugged":
+                    # a bugged-item pick vanished on every restart: its slot is inside the key
+                    ok = self.apply_bugged_item(key.split("::")[1], name)
                 elif kind == "gem":
                     ok = self.apply_gem(key.split("::")[1], name)
                 elif kind == "cat":

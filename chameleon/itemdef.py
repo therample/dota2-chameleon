@@ -72,6 +72,10 @@ def resolve_prefabs(item: dict, prefabs: dict, _depth: int = 0, _cache: Optional
     names = str(item.get("prefab", "")).split()
     if not names or not isinstance(prefabs, dict) or _depth > 8:
         return copy.deepcopy(item)
+    if not any(prefabs.get(n) for n in names):
+        # none of the named prefabs exists: nothing to inherit, so a plain copy is exactly
+        # what the merge machinery would return - at a fraction of its cost
+        return copy.deepcopy(item)
     key = " ".join(names)
     base = _cache.get(key) if _cache is not None else None
     if base is None:
@@ -98,13 +102,18 @@ def style_ids(item: dict) -> List[str]:
     return sorted((k for k in styles if isinstance(k, str) and k.isdigit()), key=int) if isinstance(styles, dict) else []
 
 
-def flatten_style(src: dict, style_id: Optional[int]) -> dict:
+def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> dict:
     """
-    Return a deep copy of `src` whose visuals contain only what applies to the chosen style
+    Return a (deep) copy of `src` whose visuals contain only what applies to the chosen style
     (default: the lowest style, which is what the game shows when nothing is chosen), with the
     "style" / ability-slot gating keys removed so the modifiers apply on the default item.
+
+    `_fresh=True` may be passed when `src` is known to be a private, freshly built dict
+    (the result of resolve_prefabs() is always a new tree): the copy is then skipped, which
+    halves the work on the apply path (resolve_prefabs already built a private tree). The
+    default behavior is unchanged for every other caller.
     """
-    out = copy.deepcopy(src)
+    out = src if _fresh else copy.deepcopy(src)
     vis = out.get("visuals")
     if not isinstance(vis, dict):
         return out
@@ -156,40 +165,55 @@ def _is_default_entry(d: dict) -> bool:
             or str(d.get("name", "")).lower().startswith("default"))
 
 
-def find_default_ids(items: dict, source: dict, prefabs: Optional[dict] = None) -> List[str]:
+def find_default_ids(items: dict, source: dict, prefabs: Optional[dict] = None,
+                     _cache: Optional[dict] = None) -> List[str]:
     """
     Default (baseitem) entries a NON-hero item (weather, terrain, ward, courier, tower, announcer, music ...)
     must replace. Real example: weather is item 555 "Default Weather" (baseitem 1, prefab weather, slot weather).
     Order of attempts: same slot -> same prefab -> same slot/prefab on any "Default ..." item.
     Hero-specific defaults (used_by_heroes) are never returned here.
+
+    `_cache` (an optional dict owned by the caller, e.g. the applier's build) keeps the
+    default-entry scan between calls: the old code walked all ~30k items twice per catalog pick,
+    resolving prefabs without the shared cache each time. The cache auto-invalidates when items
+    are added (len(items) changes) or the items dict is a different object. Slot / prefab of a
+    cached entry stay valid because build_override() preserves the default item's identity keys.
     """
     slot = str(source.get("item_slot", "")).strip()
     prefab_names = set(str(source.get("prefab", "")).split()) - {"default_item", "wearable"}
-    cands = []
-    for iid, d in items.items():
-        if not isinstance(d, dict) or not _is_default_entry(d):
-            continue
-        ub = d.get("used_by_heroes")
-        if isinstance(ub, dict) and ub:
-            continue
-        full = resolve_prefabs(d, prefabs) if prefabs and not d.get("item_slot") else d
-        cands.append((iid, d, str(full.get("item_slot", "")).strip(), set(str(d.get("prefab", "")).split())))
-    sig = modifier_signature(source.get("visuals", {}))
-    by_sig = []
-    if sig:
+
+    cands = None
+    if _cache is not None:
+        got = _cache.get("defaults")
+        if got is not None and got[0] == len(items) and got[1] == id(items):
+            cands = got[2]
+    if cands is None:
+        pcache = _cache.setdefault("prefabs", {}) if _cache is not None else None
+        cands = []
         for iid, d in items.items():
             if not isinstance(d, dict) or not _is_default_entry(d):
                 continue
             ub = d.get("used_by_heroes")
             if isinstance(ub, dict) and ub:
                 continue
-            if modifier_signature(d.get("visuals", {})) & sig:
+            full = resolve_prefabs(d, prefabs, 0, pcache) if prefabs and not d.get("item_slot") else d
+            cands.append((iid, str(full.get("item_slot", "")).strip(),
+                          set(str(d.get("prefab", "")).split())))
+        if _cache is not None:
+            _cache["defaults"] = (len(items), id(items), cands)
+
+    sig = modifier_signature(source.get("visuals", {}))
+    by_sig: List[str] = []
+    if sig:
+        for iid, _slot, _pf in cands:
+            d = items.get(iid)
+            if d is not None and modifier_signature(d.get("visuals", {})) & sig:
                 by_sig.append(iid)
     for pred in (
-        lambda c: slot and c[2] == slot and str(c[1].get("baseitem", "")) == "1",
-        lambda c: slot and c[2] == slot,
-        lambda c: prefab_names and (c[3] & prefab_names) and str(c[1].get("baseitem", "")) == "1",
-        lambda c: prefab_names and (c[3] & prefab_names),
+        lambda c: slot and c[1] == slot and str(items.get(c[0], {}).get("baseitem", "")) == "1",
+        lambda c: slot and c[1] == slot,
+        lambda c: prefab_names and (c[2] & prefab_names) and str(items.get(c[0], {}).get("baseitem", "")) == "1",
+        lambda c: prefab_names and (c[2] & prefab_names),
     ):
         found = [c[0] for c in cands if pred(c)]
         if found:
@@ -203,18 +227,53 @@ def find_default_ids(items: dict, source: dict, prefabs: Optional[dict] = None) 
 COSMETIC_TOKENS = {"weapon", "offhand", "head", "shoulder", "shoulders", "back", "arms", "armor", "belt", "neck",
                    "gloves", "legs", "misc", "bracer", "hands", "ambient", "accessory", "tail", "shapeshift",
                    "costume", "mask", "wings", "bag", "cape", "hat"}
-# words that mark a slot as something other than a hero loadout slot
+
+# The 2026 schema no longer carries the "prefabs" section: the items that used to INHERIT
+# their slot from the "wearable" / "default_item" prefab (which declared item_slot "weapon")
+# now have no slot anywhere in the file. That is every pre-2016 weapon (a third of QoP's
+# cosmetics alone), several arcana (PA's Manifold Paradox) and every old default weapon.
+_PREFAB_DEFAULT_SLOT = frozenset({"wearable", "default_item"})
+
+
+def fallback_slot(item: dict) -> str:
+    """The slot an item with no item_slot of its own inherits - exactly what its prefab
+    declared before Valve removed the prefabs section ("weapon" for wearable/default_item).
+    '' when the item names other prefabs too (bundle, loading_screen ...): then the slot
+    must come from somewhere real, never from this fallback."""
+    if not isinstance(item, dict) or str(item.get("item_slot", "")).strip():
+        return ""
+    tokens = set(str(item.get("prefab", "")).lower().split())
+    if tokens and tokens <= _PREFAB_DEFAULT_SLOT:
+        return "weapon"
+    return ""
+
+
+# words that mark a slot as something other than a hero loadout slot.
+# NOT "ability_effects" / "effigy": those are REAL loadout slots of the current game
+# (npc_heroes.txt ItemSlots: "ability_effects_1" ... "ability_effects_9", "ambient_effects",
+# "hero_effigy" and their _persona_N variants) - see looks_like_loadout_slot below.
 NOT_LOADOUT_TOKENS = ("hud", "cursor", "courier", "ward", "announcer", "music", "weather", "terrain", "tower", "loading",
-                      "emoticon", "taunt", "persona", "ability_effects", "bundle", "kill", "streak", "effigy", "shader",
+                      "emoticon", "taunt", "persona", "bundle", "kill", "streak", "shader",
                       "versus", "river", "roshan", "tormentor", "creep", "ancient", "emblem", "high_five", "highfive", "statue")
+
+# real hero loadout slots of the current game whose names CONTAIN a non-loadout token
+# ("ability_effects_1" contains "ability_effects", "hero_effigy" contains "effigy"):
+# the numbered ability-effect slots and the hero's own effigy slot are cosmetic slots of
+# the hero, exactly like weapon/head (checked against the 2026 npc_heroes ItemSlots)
+_LOADOUT_SLOT_EXACT = frozenset({"hero_effigy", "hero_base"})
+_ABILITY_EFFECT_SLOT = re.compile(r"^ability_effects(_\d+)?$")
 
 
 def looks_like_loadout_slot(slot: str) -> bool:
     """Any non-empty slot name that is not one of the known non-loadout kinds counts (never hide a real hero slot).
-    A persona part slot counts as a loadout slot too: it is a real slot - the loadout the persona wears."""
+    A persona part slot counts as a loadout slot too: it is a real slot - the loadout the persona wears.
+    The numbered ability-effect slots (ability_effects_1 ...) and the hero effigy slot are loadout
+    slots as well: every current hero's ItemSlots block declares them."""
     s = str(slot).lower().strip()
     if is_persona_part_slot(s):
         return True                      # 'weapon_persona_1' is a loadout slot despite the word 'persona'
+    if s in _LOADOUT_SLOT_EXACT or _ABILITY_EFFECT_SLOT.match(s):
+        return True                      # 'ability_effects_2', 'hero_effigy' - real cosmetic slots of the hero
     return bool(s) and not any(t in s for t in NOT_LOADOUT_TOKENS)
 
 

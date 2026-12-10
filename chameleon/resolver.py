@@ -26,11 +26,10 @@ class ResourceResolver:
 
     def _scan_raw_refs(self, data: bytes) -> Set[str]:
         """
-        Единый бинарный сканер ссылок внутри compiled resource (_c) и
-        текстовых KV3-блоков. Source 2 хранит часть путей БЕЗ слэшей
-        (m_keyValueText, particle_cfg_list, RERL-таблицы) — старый
-        код требовал '/' в строке и терял эти ссылки, из-за чего
-        пропадали эмбиенты, ауры и анимационные зависимости арканы.
+        One binary scanner for references inside compiled resources (_c) and
+        text KV3 blocks. Source 2 stores some paths WITHOUT slashes
+        (m_keyValueText, particle_cfg_list, RERL tables), so a scan that
+        requires '/' in the string loses them.
         """
         refs: Set[str] = set()
         for ext in self._KNOWN_EXTS_BYTES:
@@ -77,6 +76,7 @@ class ResourceResolver:
         self._resolved_cache: Dict[str, Dict[str, bytes]] = {}
         self._flat_index: Dict[str, str] = {}
         self._all_files_set: Set[str] = set()
+        self._suffix_hits: Dict[str, List[str]] = {}    # cached suffix scans (see _by_suffix)
         self._build_flat_index()
 
     def _build_flat_index(self):
@@ -125,6 +125,18 @@ class ResourceResolver:
 
     def _get_flat_index(self) -> Dict[str, str]:
         return self._flat_index
+
+    def _by_suffix(self, suffix: str) -> List[str]:
+        """Every known file that ends with `suffix` (usually "/name.ext"), cached.
+        The fallback look-ups would otherwise rescan the whole ~200k-file set for every
+        unresolved reference - the same missing name would hit that full scan again and again."""
+        hits = self._suffix_hits.get(suffix)
+        if hits is None:
+            hits = [fp for fp in self._all_files_set if fp.endswith(suffix)]
+            if len(self._suffix_hits) > 65536:        # a soft cap: pathological inputs must not grow it forever
+                self._suffix_hits.clear()
+            self._suffix_hits[suffix] = hits
+        return hits
 
     def _is_junk_path(self, path: str) -> bool:
         path_lower = path.lower()
@@ -490,10 +502,7 @@ class ResourceResolver:
         if not file_path:
             filename = Path(path).name.lower()
 
-            exact_suffix_matches = [
-                fp for fp in self._all_files_set
-                if fp.endswith("/" + filename)
-            ]
+            exact_suffix_matches = self._by_suffix("/" + filename)
 
             if len(exact_suffix_matches) == 1:
                 file_path = exact_suffix_matches[0]
@@ -604,10 +613,7 @@ class ResourceResolver:
         # This handles references that omit a known root while preventing
         # cross-hero collisions.
         suffix = "/" + path_lower
-        matches = [
-            fp for fp in self._all_files_set
-            if fp.endswith(suffix)
-        ]
+        matches = self._by_suffix(suffix)
 
         if len(matches) == 1:
             return matches[0]

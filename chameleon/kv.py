@@ -45,6 +45,45 @@ def kv_set_unique(block: dict, key: str, value) -> str:
     return real
 
 
+# The tokenizer master pattern. One compiled scan of the whole text replaces the old
+# character-by-character loop (49 MB items_game.txt: the loop alone spent ~2/3 of the
+# whole parse). Alternatives, in order:
+#   1 skip   - the whitespace the Valve format knows (space/tab/CR/LF/BOM) and both comment
+#              forms; an UNTERMINATED /* runs to the end of the file, exactly like the old loop
+#   2 pair   - a whole "key" "value" line in ONE match (this alone is ~40% of
+#              the whole parse on a 49 MB items_game - the three tokens key/whitespace/value
+#              used to be three matches and three Python iterations). Only tried where a
+#              quoted token is followed by nothing but whitespace and ANOTHER quoted token,
+#              which in Valve KeyValues is always a key with its value: a block header is
+#              always followed by '{', never by a quote, so a header can never pair with the
+#              next key. When the pair does not fit (a header, a lone key, an unbalanced
+#              quote at the end of the file), alternative 3 reads the single token exactly
+#              as the old loop did.
+#              An EMPTY quoted value ('""') is legal Valve KeyValues (dota_english.txt is full
+#              of them): q2 then matches "" and must NOT stall the parse.
+#   3 q      - a quoted string's CONTENT. The closing quote is required unless the file ends
+#              first (the old loop read to the next '"' or the end of the file, too), and
+#              \" and \\ are consumed as escapes inside.
+#   4 bare   - an unquoted token: everything up to whitespace, a brace or a quote. '/' is a
+#              normal bare character ("models/..."), so a comment is only a comment where a
+#              token starts - same as the old _skip_ws, which ran BETWEEN tokens only.
+#   5 brace  - block open / close
+_TOKEN = re.compile(r'''
+    (?P<skip>[\t\r\n \ufeff]+|//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))
+  | "(?P<q1>(?:[^"\\]|\\.)*)(?:"|\Z)[\t\r\n ]*"(?P<q2>(?:[^"\\]|\\.)*)(?:"|\Z)
+  | "(?P<q>(?:[^"\\]|\\.)*)(?:"|\Z)
+  | (?P<bare>[^\t\r\n {}"]+)
+  | (?P<brace>[{}])
+''', re.VERBOSE | re.DOTALL)
+
+
+def _unescape(raw: str) -> str:
+    return raw.replace('\\"', '"').replace('\\\\', '\\') if '\\' in raw else raw
+
+
+_WS = frozenset(' \t\r\n')
+
+
 class KeyValueParser:
     def __init__(self, text: str):
         self.text = text
@@ -55,79 +94,75 @@ class KeyValueParser:
         root: dict = {}
         stack = [root]
         current_key = None
-        while self.pos < self.len:
-            self._skip_ws()
-            if self.pos >= self.len:
-                break
-            c = self.text[self.pos]
-            if c == '{':
-                self.pos += 1
-                new_dict: dict = {}
-                if current_key is not None:
-                    kv_set_unique(stack[-1], current_key, new_dict)
-                else:
-                    kv_set_unique(stack[-1], str(len(stack[-1])), new_dict)
-                stack.append(new_dict)
-                current_key = None
-            elif c == '}':
-                self.pos += 1
-                if len(stack) > 1:
+        # The match is classified by its first character instead of .lastindex/.group() calls:
+        # what the regex can produce there is unambiguous ('//' or '/*' is always the comment
+        # alternative - a bare token never starts with a comment), and one m[0] per match is
+        # several C calls fewer on each of the millions of tokens.
+        for m in _TOKEN.finditer(self.text):
+            m0 = m[0]
+            c = m0[0]
+            if c == '"':                       # quoted token(s) - strip the quotes, unescape only
+                k = m["q1"]
+                if k is not None:
+                    v = _unescape(m["q2"])
+                    block = stack[-1]
+                    if current_key is None:
+                        # a whole key-value pair in one match: the common line of the whole file
+                        if '\\' in k:
+                            k = _unescape(k)
+                        if k in block:             # repeated key - the Valve duplicate-suffix path
+                            kv_set_unique(block, k, v)
+                        else:
+                            block[k] = v
+                        continue
+                    # Degenerate shape the Valve files never write (a BARE key with a quoted
+                    # value: baseitem "1"): the pair ate this value AND the next quoted token.
+                    # That restores the old parser's exact order - the value goes to the
+                    # pending key, and the eaten token (a key of its own) becomes the pending
+                    # one; the next '{' / lone quote then lands exactly where it used to.
+                    if current_key in block:
+                        kv_set_unique(block, current_key, _unescape(k))
+                    else:
+                        block[current_key] = _unescape(k)
+                    current_key = v
+                    continue
+                token = _unescape(m["q"])          # single quoted token (m["q"] is its content,
+                # unterminated included - the old m0[1:-1] / m0[1:] slicing gave exactly this)
+            elif c == '{' or c == '}':         # block open / close
+                if c == '{':
+                    new_dict: dict = {}
+                    block = stack[-1]
+                    if current_key is not None:
+                        if current_key in block:   # repeated key - duplicate-suffix path
+                            kv_set_unique(block, current_key, new_dict)
+                        else:
+                            block[current_key] = new_dict
+                    else:
+                        kv_set_unique(block, str(len(block)), new_dict)
+                    stack.append(new_dict)
+                elif len(stack) > 1:
                     stack.pop()
                 current_key = None
+                continue
+            elif c in _WS or c == '\ufeff':
+                continue                       # whitespace run
+            elif c == '/' and len(m0) > 1 and m0[1] in ('/', '*'):
+                continue                       # // line comment or /* block comment
+            else:                              # bare token
+                token = m0
+            if current_key is None:
+                current_key = token
             else:
-                token = self._read_token()
-                if token is None:          # end of file
-                    break
-                # NOTE: an EMPTY quoted value ('""') is legal Valve KeyValues and must not stop the
-                # parse - dota_english.txt is full of them. Only a real end-of-file does.
-                if current_key is None:
-                    current_key = token
+                block = stack[-1]
+                if current_key in block:       # repeated key - the Valve duplicate-suffix path
+                    kv_set_unique(block, current_key, token)
                 else:
-                    kv_set_unique(stack[-1], current_key, token)
-                    current_key = None
+                    block[current_key] = token
+                current_key = None
+        # the whole text has been consumed - the .pos contract of the old loop (and the
+        # regression test that guards it: an empty '""' value must never stall the parse)
+        self.pos = self.len
         return root
-
-    def _skip_ws(self):
-        t, n = self.text, self.len
-        while self.pos < n:
-            c = t[self.pos]
-            if c in ' \t\r\n\ufeff':
-                self.pos += 1
-            elif c == '/' and self.pos + 1 < n and t[self.pos + 1] == '/':
-                while self.pos < n and t[self.pos] != '\n':
-                    self.pos += 1
-            elif c == '/' and self.pos + 1 < n and t[self.pos + 1] == '*':
-                self.pos += 2
-                while self.pos < n - 1:
-                    if t[self.pos] == '*' and t[self.pos + 1] == '/':
-                        self.pos += 2
-                        break
-                    self.pos += 1
-            else:
-                break
-
-    def _read_token(self) -> Optional[str]:
-        """Quoted or bare token. Returns "" for a legal empty quoted value, None only at the end of the file."""
-        if self.pos >= self.len:
-            return None
-        t = self.text
-        if t[self.pos] == '"':
-            self.pos += 1
-            start = self.pos
-            while self.pos < self.len:
-                if t[self.pos] == '\\':
-                    self.pos += 2
-                    continue
-                if t[self.pos] == '"':
-                    break
-                self.pos += 1
-            token = t[start:self.pos]
-            self.pos += 1
-            return token.replace('\\"', '"').replace('\\\\', '\\')
-        start = self.pos
-        while self.pos < self.len and t[self.pos] not in ' \t\r\n{}"':
-            self.pos += 1
-        return t[start:self.pos] if start < self.pos else None
 
 
 class KeyValueWriter:

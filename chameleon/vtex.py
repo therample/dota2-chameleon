@@ -58,8 +58,14 @@ def lz4_block_decode(src: bytes, out_size: int) -> bytes:
         start = len(out) - off
         if off <= 0 or start < 0:
             raise ValueError("bad LZ4 offset")
-        for k in range(mlen):               # byte-wise: matches may overlap
-            out.append(out[start + k])
+        # slice copy instead of byte-by-byte (an overlapping window is
+        # repeated, which is exactly what the byte loop produced)
+        if off >= mlen:
+            out += out[start:start + mlen]
+        else:
+            seg = out[start:]
+            times, rem = divmod(mlen, off)
+            out += seg * times + seg[:rem]
     if len(out) != out_size:
         raise ValueError(f"LZ4 size mismatch {len(out)} != {out_size}")
     return bytes(out)

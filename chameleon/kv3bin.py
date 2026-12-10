@@ -34,7 +34,9 @@ class KV3Error(ValueError):
 
 # --------------------------------------------------------------------- LZ4 block codec
 def lz4_decode(src: bytes, size: int) -> bytes:
-    """One LZ4 block of exactly `size` bytes (literals and back-references)."""
+    """One LZ4 block of exactly `size` bytes (literals and back-references).
+    back-references are copied with slices instead of byte-by-byte appends
+    (an overlapping window is repeated, which is exactly what the byte loop produced)."""
     out = bytearray()
     i, n = 0, len(src)
     while i < n:
@@ -61,8 +63,12 @@ def lz4_decode(src: bytes, size: int) -> bytes:
                     break
         mlen += 4
         start = len(out) - off
-        for k in range(mlen):
-            out.append(out[start + k])
+        if off >= mlen:
+            out += out[start:start + mlen]
+        else:
+            seg = out[start:]
+            times, rem = divmod(mlen, off)
+            out += seg * times + seg[:rem]
     if len(out) != size:
         raise KV3Error(f"LZ4 gave {len(out)} bytes, expected {size}")
     return bytes(out)
@@ -323,6 +329,16 @@ class KV3Block:
         self.blob_part, self.tail, self.inline = blob_part, tail, inline
 
     # ---- numbers where they lie
+    def _mut_buffer(self, i: int) -> bytearray:
+        """Buffer `i` as a mutable in-place buffer (converted once, then reused).
+        write_cell used to rebuild the whole buffer on every cell write
+        (slice + concat), which made a many-colour recolor quadratic in the file size."""
+        b = self.buffers[i]
+        if not isinstance(b, bytearray):
+            b = bytearray(b)
+            self.buffers[i] = b
+        return b
+
     def read_cell(self, c: Cell) -> float:
         b = self.buffers[c.buffer][c.offset:c.offset + c.width]
         if not len(b) == c.width:
@@ -334,19 +350,21 @@ class KV3Block:
         return float(struct.unpack({1: "<B", 2: "<H", 4: "<I", 8: "<Q"}[c.width], b)[0])
 
     def write_cell(self, c: Cell, v: float):
-        b = bytearray(self.buffers[c.buffer][c.offset:c.offset + c.width])
-        if len(b) != c.width:
+        buf = self._mut_buffer(c.buffer)
+        end = c.offset + c.width
+        if len(buf) < end:
             raise KV3Error("a cell outside its buffer")
         if c.float:
-            b[:] = struct.pack("<f" if c.width == 4 else "<d", v)
+            struct.pack_into("<f" if c.width == 4 else "<d", buf, c.offset, v)
         else:
             lo, hi = ((-1 << (8 * c.width - 1)), (1 << (8 * c.width - 1)) - 1) if c.signed \
                 else (0, (1 << (8 * c.width)) - 1)
             # d2mm's kv3.rs: a value in range is truncated, the fraction is not an error
             if not (v == v) or v in (float("inf"), float("-inf")) or v < lo or v > hi:
                 raise KV3Error(f"{v} does not fit the cell")
-            b[:] = _pack_int(int(v), c.width, c.signed)
-        self.buffers[c.buffer] = self.buffers[c.buffer][:c.offset] + bytes(b) + self.buffers[c.buffer][c.offset + c.width:]
+            fmt = {1: "<b", 2: "<h", 4: "<i", 8: "<q"}[c.width] if c.signed \
+                else {1: "<B", 2: "<H", 4: "<I", 8: "<Q"}[c.width]
+            struct.pack_into(fmt, buf, c.offset, int(v))
 
     def set_number(self, node: Node, v: float) -> bool:
         """Set a number node where it lies. A number with bytes takes any value its width holds;
@@ -362,9 +380,8 @@ class KV3Block:
         want = ({27, 26} if node.ty >= 26 else {16, 15} if node.ty <= 16 else {18, 17})[one]
         mask = 0x3F if self.version >= 3 else 0x7F
         at = node.type_at
-        buf = bytearray(self.buffers[at.buffer])
+        buf = self._mut_buffer(at.buffer)
         buf[at.offset] = (buf[at.offset] & ~mask & 0xFF) | want
-        self.buffers[at.buffer] = bytes(buf)
         node.ty = want
         return True
 
@@ -471,11 +488,6 @@ class KV3Block:
         self.buffers[buf] = bytes(tb)
         out = b"".join(packed) + struct.pack("<I", TRAILER)
         return out
-
-
-def _pack_int(v: int, width: int, signed: bool) -> bytes:
-    return struct.pack({1: "<b" if signed else "<B", 2: "<h" if signed else "<H",
-                        4: "<i" if signed else "<I", 8: "<q" if signed else "<Q"}[width], v)
 
 
 def _put_i32(buf: bytearray, at: int, v: int):
@@ -876,9 +888,16 @@ def _lz4_into(src: bytes, out: bytearray, start: int, max_: int) -> int:
             raise KV3Error("kv3: LZ4 reference outside the output")
         if o + m > end:
             raise KV3Error("kv3: LZ4 ran past the output")
-        for f in range(o - back, o - back + m):
-            out[o] = out[f]
-            o += 1
+        # slice copy instead of the byte-by-byte loop (an overlapping
+        # window is repeated, which is what the byte loop produced)
+        from_at = o - back
+        if back >= m:
+            out[o:o + m] = out[from_at:from_at + m]
+        else:
+            piece = bytes(out[from_at:from_at + back])
+            times, rem = divmod(m, back)
+            out[o:o + m] = piece * times + piece[:rem]
+        o += m
     return o - start
 
 

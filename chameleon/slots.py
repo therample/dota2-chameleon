@@ -2,7 +2,7 @@ import re
 
 from .common import *
 from .itemdef import (resolve_prefabs, family_fallback, looks_like_loadout_slot,
-                      is_persona_part_slot)
+                      is_persona_part_slot, fallback_slot)
 
 # ==============================================================================
 # SLOT RESOLVER
@@ -14,10 +14,13 @@ from .itemdef import (resolve_prefabs, family_fallback, looks_like_loadout_slot,
 # the hero if (and only if) the hero has a default item for it.
 # ==============================================================================
 
-# slots that are not part of a hero's visible loadout
+# slots that are not part of a hero's visible loadout.
+# NOTE: "ability_effects" is NOT here: the numbered ability-effect slots (ability_effects_1 ...)
+# are real cosmetic slots of the current heroes (npc_heroes.txt ItemSlots), so their items belong
+# on the hero page under their own group, exactly like weapon/head.
 NON_LOADOUT_SLOTS = {"taunt", "courier", "ward", "weather", "terrain", "music", "tower_skin", "announcer",
                      "kill_streak", "mega_kills", "loading_screen", "emoticon", "hud_skin", "cursor_pack",
-                     "persona_selector", "ability_effects", "bundle"}
+                     "persona_selector", "bundle"}
 
 SLOT_ORDER = ["weapon", "offhand_weapon", "head", "shoulder", "back", "arms", "armor", "belt", "neck",
               "gloves", "legs", "misc"]
@@ -55,6 +58,12 @@ class DynamicSlotResolver:
         prefabs = root.get("prefabs", {})
         if not isinstance(items, dict):
             return
+        if not items:
+            # trimmed / hand-edited items_game.txt without the "items_game"/"items"
+            # wrappers: numeric root blocks are the items (see database._parse_items_game)
+            orphans = {k: v for k, v in root.items() if k.isdigit() and isinstance(v, dict)}
+            if orphans:
+                items = orphans
         for item_id, d in items.items():
             if not isinstance(d, dict):
                 continue
@@ -64,6 +73,10 @@ class DynamicSlotResolver:
                 continue
             full = d if d.get("item_slot") and d.get("used_by_heroes") else resolve_prefabs(d, prefabs)
             slot = str(full.get("item_slot", "")).strip()
+            if not slot:
+                # 2026 schema has no prefabs section: an old default weapon whose slot came
+                # from the prefab would leave the hero without its weapon slot
+                slot = fallback_slot(full)
             ub = full.get("used_by_heroes", {})
             if not slot or not isinstance(ub, dict):
                 continue

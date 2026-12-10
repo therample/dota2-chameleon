@@ -23,6 +23,9 @@ Rgb = Tuple[float, float, float]
 
 # The known gem-coloured sets (d2mm's data/recolor-sets.json): the arcana's own particle folders,
 # the hero's shared ones, the material folders, and the colour the arcana ships in.
+# colouring is offered ONLY where the game really reads a gem's colour - Terrorblade and
+# Techies (their arcanas and Terrorblade's gem-coloured immortals). Every other hero's set (the
+# Razor crest among them) is gone from here, and with it from the palette and the build.
 RECOLOR_SETS = {
     "terrorblade-arcana": {
         "name": "Fractal Horns of Inner Abysm", "gem": (255, 60, 40),
@@ -47,11 +50,6 @@ RECOLOR_SETS = {
     "terrorblade-scythes": {
         "name": "Scythes of Sorrow", "gem": (160, 224, 255), "bake": True,
         "own": ["particles/econ/items/terrorblade/terrorblade_ti9_immortal/"],
-        "shared": [], "materials": [],
-    },
-    "razor-crest": {
-        "name": "Severing Crest", "gem": (192, 192, 255), "bake": True,
-        "own": ["particles/econ/items/razor/razor_punctured_crest/"],
         "shared": [], "materials": [],
     },
 }

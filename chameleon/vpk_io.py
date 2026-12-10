@@ -36,16 +36,6 @@ class VPKReader:
         self._parse()
 
     @staticmethod
-    def _read_string(f) -> str:
-        result = bytearray()
-        while True:
-            c = f.read(1)
-            if not c or c == b"\x00":
-                break
-            result.extend(c)
-        return result.decode("utf-8", errors="replace")
-
-    @staticmethod
     def _normalize_path(path: str) -> str:
         path = str(path).replace("\\", "/").strip("/")
         while "//" in path:
@@ -57,6 +47,10 @@ class VPKReader:
             return
 
         try:
+            # the whole tree is read into memory ONCE and parsed by index scanning
+            # (find + slice). The old reader pulled the tree byte-by-byte through f.read(1),
+            # which was by far the slowest part of every start: ~200k entries x ~30 chars of
+            # per-character reads for Dota's pak01_dir.vpk alone.
             with open(self.path, "rb") as f:
                 header = f.read(12)
                 if len(header) != 12:
@@ -92,79 +86,104 @@ class VPKReader:
                     self.header_size = 12
 
                 self.data_section_offset = self.header_size + self.tree_size
-                tree_end = self.data_section_offset
+                tree = f.read(self.tree_size)
 
-                while f.tell() < tree_end:
-                    ext = self._read_string(f)
-                    if not ext:
+            if len(tree) != self.tree_size:
+                raise ValueError(f"Truncated VPK tree in {self.path}")
+
+            files = self.files
+            n = self.tree_size
+            pos = 0
+
+            while pos < n:
+                z = tree.find(b"\x00", pos)
+                if z < 0:
+                    break
+                ext = tree[pos:z]
+                pos = z + 1
+                if not ext:
+                    break                                # end of extensions
+
+                while pos < n:
+                    z = tree.find(b"\x00", pos)
+                    if z < 0:
+                        pos = n
                         break
+                    directory = tree[pos:z]
+                    pos = z + 1
+                    if not directory:
+                        break                            # end of directories for this extension
 
-                    while f.tell() < tree_end:
-                        directory = self._read_string(f)
-                        if not directory:
+                    while pos < n:
+                        z = tree.find(b"\x00", pos)
+                        if z < 0:
+                            pos = n
                             break
+                        filename = tree[pos:z]
+                        pos = z + 1
+                        if not filename:
+                            break                        # end of filenames for this directory
 
-                        while f.tell() < tree_end:
-                            filename = self._read_string(f)
-                            if not filename:
-                                break
+                        # Full VPK entry record = 18 bytes.
+                        entry_data = tree[pos:pos + 18]
+                        if len(entry_data) != 18:
+                            raise ValueError(
+                                f"Truncated VPK entry in {self.path}"
+                            )
+                        pos += 18
 
-                            # Full VPK entry record = 18 bytes.
-                            entry_data = f.read(18)
-                            if len(entry_data) != 18:
-                                raise ValueError(
-                                    f"Truncated VPK entry in {self.path}"
-                                )
+                        (
+                            crc,
+                            preload_size,
+                            archive_index,
+                            offset,
+                            length,
+                            terminator,
+                        ) = struct.unpack("<IHHIIH", entry_data)
 
-                            (
-                                crc,
-                                preload_size,
-                                archive_index,
-                                offset,
-                                length,
-                                terminator,
-                            ) = struct.unpack("<IHHIIH", entry_data)
+                        if terminator != 0xFFFF:
+                            raise ValueError(
+                                f"Invalid VPK entry terminator "
+                                f"{terminator:#06x} in {self.path}"
+                            )
 
-                            if terminator != 0xFFFF:
-                                raise ValueError(
-                                    f"Invalid VPK entry terminator "
-                                    f"{terminator:#06x} in {self.path}"
-                                )
+                        preload = tree[pos:pos + preload_size]
+                        if len(preload) != preload_size:
+                            raise ValueError(
+                                f"Truncated VPK preload in {self.path}"
+                            )
+                        pos += preload_size
 
-                            preload = f.read(preload_size)
-                            if len(preload) != preload_size:
-                                raise ValueError(
-                                    f"Truncated VPK preload in {self.path}"
-                                )
+                        # Valve uses a single space to represent an empty
+                        # extension/folder in a VPK tree.
+                        dir_part = b"" if directory == b" " else directory
+                        ext_part = b"" if ext == b" " else ext
 
-                            # Valve uses a single space to represent an empty
-                            # extension/folder in a VPK tree.
-                            dir_part = "" if directory == " " else directory
-                            ext_part = "" if ext == " " else ext
+                        if dir_part:
+                            full_path = dir_part + b"/" + filename
+                        else:
+                            full_path = filename
 
-                            if dir_part:
-                                full_path = f"{dir_part}/{filename}"
-                            else:
-                                full_path = filename
+                        if ext_part:
+                            full_path = full_path + b"." + ext_part
 
-                            if ext_part:
-                                full_path = f"{full_path}.{ext_part}"
+                        full_path = self._normalize_path(
+                            full_path.decode("utf-8", errors="replace")
+                        )
 
-                            full_path = self._normalize_path(full_path)
+                        files[full_path] = {
+                            "crc": crc,
+                            "archive_index": archive_index,
+                            "offset": offset,
+                            "length": length,
+                            "preload": preload,
+                        }
 
-                            self.files[full_path] = {
-                                "crc": crc,
-                                "archive_index": archive_index,
-                                "offset": offset,
-                                "length": length,
-                                "preload": preload,
-                            }
-
-                log.info(
-                    "VPK %s: %d files",
-                    self.path.name,
-                    len(self.files),
-                )
+            log.info(
+                "VPK %s: %d files",
+                self.path.name,
+                len(self.files),
+            )
 
         except Exception as e:
             log.error("VPK parse error %s: %s", self.path, e)
@@ -468,7 +487,6 @@ class VPKBuilder:
             f.write(body)
             f.write(whole_md5)
         os.replace(tmp_path, output_path)
-        file_data_size = len(all_data)
 
         log.info(
             "VPK built: %s (%d files, %d bytes data)",

@@ -36,6 +36,9 @@ class SkinItem:
     prefab: str = ""
     rarity: str = ""
     used_by_hero: str = ""
+    # every hero of `used_by_heroes` (the game has real multi-hero wearables - shared mounts,
+    # courier-like companions: they must appear under EACH hero, not only the first one)
+    used_by_heroes_all: List[str] = field(default_factory=list)
     visual_assets: List[str] = field(default_factory=list)
     is_arcana: bool = False
     is_persona: bool = False
