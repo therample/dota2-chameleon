@@ -1,6 +1,6 @@
 # Лист для фикса или то, что я хочу добавить:
-- Пофиксить визуальные баги в интерфейсе
-- Убрать веб иконки
-- Починить гемы (кроме призматиков)
-- Сделать программу быстрее и оптимизировать
+- Double selectring
+- Courier w effects but without skin
+- Banners (megakills)
+- Some items TB w wrong not arcana color
 ## Cписок стабильно обновляется
