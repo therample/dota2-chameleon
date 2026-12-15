@@ -1,6 +1,6 @@
 # For developers
 
-This page is for people who want to look inside Chameleon, run the tests or add something. Normal users do not need it.
+This page is for people who want to look inside Chameleon, or add something. Normal users do not need it.
 
 ## How it works
 
@@ -47,18 +47,6 @@ Music packs are recognised by the folders under `soundevents/music` that exist i
 | `chameleon/bridge.py`, `window.py` | Qt ⇄ page bridge, window |
 | `chameleon/ui/index.html` | the whole interface |
 | `chameleon/diagnose.py` | command line inspector |
-| `tests/` | tests on a synthetic Dota install, plus the real page in jsdom |
-
-## Tests
-
-```
-pip install -r requirements.txt
-cd tests/ui && npm install && cd ../..
-python -W ignore -m unittest discover -s tests -v
-```
-
-No Dota 2 install is needed: the tests build a small fake one. The UI test loads the real `index.html` in jsdom against data
-from the real Python bridge.
 
 ## Building the Windows executable
 
@@ -69,7 +57,7 @@ packers (see [ANTIVIRUS_notice_en.md](../ANTIVIRUS_notice_en.md) for what that m
 pyinstaller --clean --noconfirm --onefile --console --hide-console hide-early --noupx --icon=changer.ico --name=Chameleon --add-data "chameleon\ui;chameleon\ui" run.py
 ```
 
-Put the version in `--name` (for example `Chameleon16.0.8`) when shipping a build; the
+Put the version in `--name` (for example `Chameleon16.1.0`) when shipping a build; the
 `version` file in the repository root is what the update check reads.
 
 ## Inspecting your own game
@@ -85,10 +73,9 @@ names are exactly what a new rule needs.
 
 ## What is checked and what is not
 
-Checked by tests: parsing and writing of repeated keys, every modifier reaching the pack, slots of heroes with many extra slots,
+Verified during development on a synthetic Dota install and on a real `items_game.txt`: parsing and writing of repeated keys, every modifier reaching the pack, slots of heroes with many extra slots,
 `#base` hero files, VPK files read back by the reference `vpk` library, the texture decoder (288 real compiled textures and a
-Pillow cross-check), fonts renamed to the target family, ffmpeg conversion of videos and pictures, the signature line, the real
-page in jsdom.
+Pillow cross-check), fonts renamed to the target family, ffmpeg conversion of videos and pictures, the signature line.
 
 Not checked (needs a real Dota 2): how every category looks in game, announcer and music sound, online matchmaking with the
 signature line, Roshan / ancient / tormentor models.
