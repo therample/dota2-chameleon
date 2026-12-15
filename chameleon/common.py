@@ -29,7 +29,7 @@ if sys.platform == "win32":
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 APP_NAME = "Chameleon"
-APP_VERSION = "16.0.8"
+APP_VERSION = "16.1.0"
 # The layout of chameleon_data.json / the rules that fill it. Bumped when the same app version
 # would otherwise keep serving items parsed by an older rule set (arcana flags, kinetic offering,
 # slot maps ...): a mismatch forces one clean re-parse on the next start.

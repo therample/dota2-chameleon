@@ -1037,6 +1037,12 @@ class SkinDatabase:
                              "unlock", "subscription", "league", "pass", "ticket", "tip",
                              "fan_item", "ability_icon", "bundle", "tool")
     _WORDS = re.compile(r"[^a-z0-9]+")
+    _INTERNAL_TEST = re.compile(r"^test(_|\s*\d|$|\s+item\b)")
+    # Slots whose items are catalog entries by their slot alone: the wearable TYPE of such an item
+    # may carry a word of the block list ("League Courier", "Compendium Courier") without making it a tool
+    CATALOG_SLOTS = frozenset({"courier", "ward", "loading_screen", "hud_skin", "cursor_pack", "music", "weather",
+                               "terrain", "announcer", "mega_kills", "versus_screen", "emblem", "multikill_banner",
+                               "kill_effect", "streak_effect"})
 
     @classmethod
     def _skin_blocked(cls, values) -> bool:
@@ -1177,7 +1183,7 @@ class SkinDatabase:
         prefabs = [p for p in str(item.prefab).lower().split() if p not in ("wearable", "default_item")]
         slot = str(item.item_slot or "").lower()
         typ = str(raw.get("item_type_name", "")).lower().replace("#dota_wearabletype_", "")
-        if self._skin_blocked(prefabs + [typ]):
+        if self._skin_blocked(prefabs + ([] if slot in self.CATALOG_SLOTS else [typ])):
             return None                         # a treasure chest / bundle / key is not a skin, whatever its name says
         name_lower = f"{item.name} {item.localized_name or ''}".lower()
         field = {"prefab": prefabs, "slot": [slot], "type": [typ],
@@ -1775,7 +1781,8 @@ class SkinDatabase:
         if strict and getattr(self, "_loc_ok", False) and item.localized_name in ("", item.name):
             return True            # no real localized name -> internal entry
         n = item.name.lower()
-        return n.startswith(("default ", "default_", "npc_dota", "test", "deprecated", "unused"))
+        # "Test of the Basilisk Lord" is a real set: only Valve's own test entries are internal
+        return n.startswith(("default ", "default_", "npc_dota", "deprecated", "unused")) or bool(self._INTERNAL_TEST.match(n))
 
     def get_hero_catalog(self, hero_name: str) -> dict:
         """
@@ -1796,7 +1803,6 @@ class SkinDatabase:
                 continue
             if item_name in catalog_names:
                 continue                       # catalog items (effects, statues, emblems ...) are not hero cosmetics
-            prefab = item.prefab.lower().strip()
             slot = (item.item_slot or "").strip()
             if self._is_taunt(item) or self._not_a_skin(item):
                 continue                       # taunts only play when one is already equipped; chests/tools are no skins
@@ -1829,7 +1835,6 @@ class SkinDatabase:
         wards, loading screens, gems, music and the rest of the side content are NOT skins
         and never make it in.
         """
-        from .slots import NON_LOADOUT_SLOTS
         out: List[SkinItem] = []
         for item in self.items.values():
             if not item.used_by_hero or self.is_system_item(item):

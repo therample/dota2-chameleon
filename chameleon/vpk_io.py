@@ -464,7 +464,6 @@ class VPKBuilder:
         # End of extensions.
         tree_data.append(0)
 
-        tree_size = len(tree_data)
         file_data_size = len(all_data)
 
         # VPK v2 layout:

@@ -33,6 +33,10 @@ def is_persona_part_slot(slot: str) -> bool:
     return bool(_PERSONA_PART_SLOT.match(str(slot or "").lower().strip()))
 
 
+# Slots the game gives no free (baseitem) entry of their own: the picked item itself is flagged as the free one.
+OWNERLESS_SLOTS = frozenset({"multikill_banner"})
+
+
 def is_modifier_key(key) -> bool:
     """`asset_modifier` (repeated) and the older numbered form `asset_modifier0`, `asset_modifier1` ..."""
     return isinstance(key, str) and bool(_MOD_KEY.match(kv_base(key)))
@@ -50,17 +54,32 @@ RESOURCE_EXTS = (".vpcf", ".vmdl", ".vmat", ".vtex", ".vanim", ".vagrp", ".vsnd"
 
 
 # ------------------------------------------------------------------ prefabs
+def _clone(v):
+    """Copy of a parsed KeyValues tree. It holds only dicts and strings, so a plain recursion is
+    several times cheaper than copy.deepcopy (the memo bookkeeping is what dominates there)."""
+    if isinstance(v, dict):
+        return {k: _clone(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_clone(x) for x in v]
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    return copy.deepcopy(v)
+
+
+def _merge_into(out: dict, over: dict) -> None:
+    for k, v in over.items():
+        if DUP_SEP in k or is_modifier_key(k):
+            kv_set_unique(out, kv_base(k), _clone(v))
+        elif k in out and isinstance(out[k], dict) and isinstance(v, dict):
+            _merge_into(out[k], v)
+        else:
+            out[k] = _clone(v)
+
+
 def _merge(base: dict, over: dict) -> dict:
     """Deep merge `over` on top of `base`. Repeated keys (asset_modifier ...) are appended, not replaced."""
-    out = copy.deepcopy(base)
-    for k, v in over.items():
-        v = copy.deepcopy(v)
-        if DUP_SEP in k or is_modifier_key(k):
-            kv_set_unique(out, kv_base(k), v)
-        elif k in out and isinstance(out[k], dict) and isinstance(v, dict):
-            out[k] = _merge(out[k], v)
-        else:
-            out[k] = v
+    out = _clone(base)
+    _merge_into(out, over)
     return out
 
 
@@ -71,11 +90,11 @@ def resolve_prefabs(item: dict, prefabs: dict, _depth: int = 0, _cache: Optional
         return {}
     names = str(item.get("prefab", "")).split()
     if not names or not isinstance(prefabs, dict) or _depth > 8:
-        return copy.deepcopy(item)
+        return _clone(item)
     if not any(prefabs.get(n) for n in names):
         # none of the named prefabs exists: nothing to inherit, so a plain copy is exactly
         # what the merge machinery would return - at a fraction of its cost
-        return copy.deepcopy(item)
+        return _clone(item)
     key = " ".join(names)
     base = _cache.get(key) if _cache is not None else None
     if base is None:

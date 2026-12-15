@@ -2,27 +2,9 @@ import ctypes
 import os
 from ctypes import wintypes
 
-# Chromium's native window-occlusion tracking (CalculateNativeWinOcclusion) keeps re-deciding
-# that a frameless window is occluded/unoccluded, and every decision repaints the WHOLE page from
-# black - the whole-screen flicker on Windows. It is the browser layer's own "optimization"
-# misfiring on frameless top-level windows, not our content, so every QtWebEngine frameless app
-# ships with it turned off. Must be set before QtWebEngine spins up its render process, i.e.
-# before QApplication is created.
-# (run.py sets the same flag even earlier, before ANY Qt import - this one covers the case
-# where window.py is imported first.)
-def _no_window_occlusion_tracking():
-    parts = [p for p in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split() if p]
-    for i, p in enumerate(parts):
-        if p.startswith("--disable-features=") and "CalculateNativeWinOcclusion" not in p:
-            parts[i] = p + ",CalculateNativeWinOcclusion"
-            break
-    else:
-        if not any("CalculateNativeWinOcclusion" in p for p in parts):
-            parts.append("--disable-features=CalculateNativeWinOcclusion")
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(parts)
+from . import chromium
 
-
-_no_window_occlusion_tracking()
+chromium.configure()
 
 from .qt import *
 from .common import *

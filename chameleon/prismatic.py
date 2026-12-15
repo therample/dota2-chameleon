@@ -13,7 +13,7 @@ with the gem's colour instead:
 Only files that actually change are shipped, at their own paths.
 """
 import struct
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .kv3bin import (KV3Block, KV3Error, Node, kv3_read, kv3_write, num_of, resource_data,
                      resource_replace, resource_blocks, with_resource_references,
@@ -585,17 +585,22 @@ class _SetMatch:
     even without `bake_all`."""
     __slots__ = ("key", "spec", "own", "shared", "materials", "bake")
 
-    def __init__(self, set_key: str):
+    def __init__(self, set_key: str, extra_own: Sequence[str] = ()):
         self.key = set_key
         self.spec = RECOLOR_SETS.get(set_key) or {}
-        self.own = tuple(self.spec.get("own", []))
-        self.shared = tuple(self.spec.get("shared", [])) + tuple(self.spec.get("abilities", []))
+        shared = tuple(self.spec.get("shared", []))
+        # folders of items the user wears with this hero (and of the items of their sets) count as
+        # the set's own: a cosmetic of the hero's arcana set that ships its own colours is not in
+        # the fixed table, and a gem only recolours what is "own" by tint - so these are shaded
+        self.own = tuple(self.spec.get("own", [])) + tuple(
+            f for f in extra_own if any(f.startswith(x) for x in shared))
+        self.shared = shared + tuple(self.spec.get("abilities", []))
         self.materials = tuple(self.spec.get("materials", []))
         self.bake = bool(self.spec.get("bake", False))
 
 
-def recolor_sets(index, set_keys: List[str], target: Rgb, bake_all: bool = False
-                 ) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
+def recolor_sets(index, set_keys: List[str], target: Rgb, bake_all: bool = False,
+                 extra_own: Sequence[str] = ()) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
     """
     Every file of several known gem-coloured sets moved to one chosen colour, the way d2mm's
     recolor_files does it: {real path: new bytes} of only the files that changed, the files that
@@ -609,7 +614,7 @@ def recolor_sets(index, set_keys: List[str], target: Rgb, bake_all: bool = False
     no gem of its own.
     """
     from .deps import BaseIndex
-    matches = [m for m in (_SetMatch(k) for k in set_keys) if m.spec]
+    matches = [m for m in (_SetMatch(k, extra_own) for k in set_keys) if m.spec]
     out: Dict[str, bytes] = {}
     failed: List[Tuple[str, str]] = []
     changed = 0
@@ -660,13 +665,14 @@ def recolor_sets(index, set_keys: List[str], target: Rgb, bake_all: bool = False
     return out, failed, changed
 
 
-def recolor_set(index, set_key: str, target: Rgb, bake_all: bool = False
-                ) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
+def recolor_set(index, set_key: str, target: Rgb, bake_all: bool = False,
+                extra_own: Sequence[str] = ()) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
     """One set of the gem-coloured files in the chosen colour (see recolor_sets)."""
-    return recolor_sets(index, [set_key], target, bake_all)
+    return recolor_sets(index, [set_key], target, bake_all, extra_own)
 
 
-def recolor_paths(files: Dict[str, bytes], set_keys: List[str], target: Rgb) -> int:
+def recolor_paths(files: Dict[str, bytes], set_keys: List[str], target: Rgb,
+                  extra_own: Sequence[str] = ()) -> int:
     """
     The chosen colour pressed into files that are ALREADY in hand - the ones an item's own
     pick packs (its particles, swapped under the hero's paths) must follow the hero's gem
@@ -677,7 +683,7 @@ def recolor_paths(files: Dict[str, bytes], set_keys: List[str], target: Rgb) -> 
     recoloured in place the same way recolor_sets would have; the count of files changed is
     returned. Files that cannot be parsed are left untouched.
     """
-    matches = [m for m in (_SetMatch(k) for k in set_keys) if m.spec]
+    matches = [m for m in (_SetMatch(k, extra_own) for k in set_keys) if m.spec]
     if not matches or not files:
         return 0
 
@@ -720,6 +726,37 @@ def recolor_paths(files: Dict[str, bytes], set_keys: List[str], target: Rgb) -> 
         except Exception:
             continue
     return changed
+
+
+def particle_closure(index, roots: Iterable[str], limit: int = 300) -> Set[str]:
+    """Every particle the given ones start (children, followed through their references), no
+    models or materials: just the .vpcf_c paths, `limit` files at most."""
+    from .deps import scan_refs
+    seen: Set[str] = set()
+    todo = list(roots)
+    while todo and len(seen) < limit:
+        got = index.read(todo.pop())
+        if not got or got[0] in seen:
+            continue
+        seen.add(got[0])
+        todo.extend(r for r in scan_refs(got[1]) if ".vpcf" in r)
+    return seen
+
+
+def own_folders(paths: Iterable[str], hero_short: str) -> List[str]:
+    """The item folders (particles/econ/items/<hero>/<item>/) the given particle paths sit in."""
+    root = f"particles/econ/items/{(hero_short or '').lower()}/"
+    out: List[str] = []
+    for p in paths:
+        low = str(p).lower().replace("\\", "/")
+        if not low.startswith(root):
+            continue
+        head = low[len(root):].split("/", 1)
+        if len(head) == 2 and head[0]:
+            folder = root + head[0] + "/"
+            if folder not in out:
+                out.append(folder)
+    return out
 
 
 def set_for_item(item_name: str, hero_short: str = "") -> Optional[str]:
@@ -1057,8 +1094,8 @@ def arcana_forms(index, set_key: str, target: Rgb, item_ids: Set[str],
         files[child_c] = new_child
 
 
-def build_arcana(index, set_key: str, target: Rgb, item_ids: Optional[Set[str]] = None
-                 ) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
+def build_arcana(index, set_key: str, target: Rgb, item_ids: Optional[Set[str]] = None,
+                 extra_own: Sequence[str] = ()) -> Tuple[Dict[str, bytes], List[Tuple[str, str]], int]:
     """
     The arcana in the chosen colour as the hero's own look, from the game's own files:
     {path: bytes} for the mod pak, the files that could not be recoloured, and the colour count.
@@ -1068,7 +1105,7 @@ def build_arcana(index, set_key: str, target: Rgb, item_ids: Optional[Set[str]] 
     spec = ARCANA_SETS.get(set_key)
     if not spec:
         raise KV3Error(f"arcana: no set {set_key}")
-    files, failed, changed = recolor_set(index, spec_key_of(set_key), target, bake_all=True)
+    files, failed, changed = recolor_set(index, spec_key_of(set_key), target, bake_all=True, extra_own=extra_own)
     for to, m in spec["models"].items():
         got = index.read(m["from"])
         if not got:

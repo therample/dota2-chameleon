@@ -215,9 +215,6 @@ class ResourceResolver:
                             all_paths.add(p)
                             declared_particles.add(p)
 
-        item_short = item.name.replace("item_", "").lower() if item.name else ""
-        hero_short = item.used_by_hero.replace("npc_dota_hero_", "").lower() if item.used_by_hero else ""
-
         if item.is_arcana or item.is_persona:
             arcana_extra_paths: Set[str] = set()
             arcana_body_candidates: Set[str] = set()
@@ -738,7 +735,6 @@ class ResourceResolver:
         if flat.startswith("resource") and flat[len("resource"):] in flat_index:
             return flat_index[flat[len("resource"):]]
 
-        filename = slashless_path.split('.')[-2] if '.' in slashless_path else slashless_path
         remaining = slashless_path
         for prefix_slashed in ['resource/particles/', 'resource/materials/', 'resource/models/',
                                'resource/sounds/', 'resource/textures/', 'resource/scripts/',
@@ -830,7 +826,8 @@ class ResourceResolver:
                         reconstructed = self._reconstruct_slashless_path(path_str.lower())
                         if reconstructed not in processed and not self._is_junk_path(reconstructed):
                             self._extract_recursive(reconstructed, resources, processed, depth, max_depth)
-                except: pass
+                except Exception:
+                    pass
                 idx += len(ext)
     
     def _parse_particle_deps(self, data: bytes, resources: Dict[str, bytes], processed: Set[str],
