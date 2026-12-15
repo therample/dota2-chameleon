@@ -15,6 +15,7 @@ from . import soundevents
 from .soundevents import SoundEventIndex, pack_scripts_of, stock_script_for
 from . import prismatic
 from . import kinetic as kinetic_mod
+from . import couriers as courier_mod
 from .prismatic import RECOLOR_SETS, hero_sets
 from .cursors import CursorPackInstaller
 # ==============================================================================
@@ -36,6 +37,28 @@ def _cursor_pack_folder(mods: List[dict]) -> str:
                 if low.startswith("valve/") or low.startswith("workshop/"):
                     return folder
     return ""
+
+
+# What an emblem's visuals hold besides the aura the selection ring carries: the aura itself and the
+# loadout-screen copies (particle_create, scale, pedestal) are not needed once the ring is swapped.
+_AURA_TYPES = frozenset({"particle_create", "particle", "entity_scale", "portrait_background_model"})
+
+
+def _emblem_without_aura(src: dict) -> Optional[dict]:
+    """The emblem with its aura and loadout-only modifiers taken out, or None when nothing is left
+    (the attack effect of the Diretide emblems is what is left, for example)."""
+    vis = src.get("visuals")
+    if not isinstance(vis, dict):
+        return None
+    keep = {}
+    for k, v in vis.items():
+        if is_modifier_key(k) and isinstance(v, dict):
+            if str(v.get("type", "")).lower() in _AURA_TYPES or str(v.get("asset", "")).lower() == "npc_dota_loadout_generic":
+                continue
+        keep[k] = v
+    if not any(is_modifier_key(k) and isinstance(v, dict) for k, v in keep.items()):
+        return None
+    return dict(src, visuals=keep)
 
 
 class SkinApplier:
@@ -536,6 +559,68 @@ class SkinApplier:
                      script, st["kept"], st["stock"], st["pack"], st["merged"], st["tails"])
         return n
 
+    def _gem_own_folders(self, short: str, sets: List[str], items: dict, prefabs: dict) -> List[str]:
+        """Particle folders of the hero's items that must follow its gem colour as the arcana's own:
+        what the user picked for the hero, the other items of every item set those picks (and the
+        hero's arcana) belong to, and the effects those particles start in turn. Cosmetics added to
+        a set after the fixed table was made are covered this way."""
+        names: Set[str] = set()
+        hero = f"npc_dota_hero_{short}"
+        for key, name in self.active_overrides.items():
+            p = key.split("::")
+            if len(p) >= 3 and p[0] == "hero" and p[1] == hero and key not in self.disabled:
+                names.add(name)
+        for k in sets:
+            spec = RECOLOR_SETS.get(k) or {}
+            if spec.get("name"):
+                names.add(spec["name"])
+        for members in (getattr(self.database, "item_sets", None) or {}).values():
+            if names.intersection(members):
+                names.update(members)
+        roots: List[str] = []
+        for name in names:
+            item = self.database.items.get(name)
+            raw = items.get(str(item.item_id)) if item else None
+            if not isinstance(raw, dict):
+                continue
+            vis = resolve_prefabs(raw, prefabs).get("visuals")
+            if not isinstance(vis, dict):
+                continue
+            for k, v in vis.items():
+                if is_modifier_key(k) and isinstance(v, dict):
+                    m = v.get("modifier")
+                    if looks_like_resource(m) and ".vpcf" in str(m).lower():
+                        roots.append(normalise_path(str(m)))
+        if not roots:
+            return []
+        paths = set(roots)
+        try:
+            paths.update(prismatic.particle_closure(self._base_index(), roots))
+        except Exception as ex:
+            log.warning("gem colour: the effects of %s's items were not followed: %s", short, ex)
+        return prismatic.own_folders(paths, short)
+
+    def _courier_swaps(self, defaults: List[dict], pick: dict) -> int:
+        """The picked courier's models written under the default courier's own paths, in the
+        material group the pick wears (see couriers.py). Returns how many files were swapped."""
+        vis = pick.get("visuals") or {}
+        skin = courier_mod.skin_of(vis)
+        idx = self._base_index()
+        n = 0
+        for default in defaults:
+            for old, new in courier_mod.model_pairs(default.get("visuals"), vis):
+                old_c, new_c = idx.resolve(old), idx.resolve(new)
+                if not (old_c and new_c) or old_c == new_c or old_c in self._swap_pairs:
+                    continue
+                if not idx.read(new_c):
+                    log.warning("courier model %s is not readable: no swap", new_c)
+                    continue
+                self._swap_pairs[old_c] = new_c
+                if skin:
+                    self._courier_skins[old_c] = skin
+                n += 1
+        return n
+
     def _sound_index(self) -> SoundEventIndex:
         idx = getattr(self, "_sound_index_cache", None)
         if idx is None:
@@ -646,7 +731,15 @@ class SkinApplier:
         for old_c, new_c in self._swap_pairs.items():
             got = idx.read(new_c)
             if got:
-                out[old_c] = got[1]
+                data = got[1]
+                skin = getattr(self, "_courier_skins", {}).get(old_c, 0)
+                if skin:
+                    wearing = courier_mod.with_default_skin(data, skin)
+                    if wearing is None:
+                        log.warning("courier model %s has no material group %d: its own look stays", new_c, skin)
+                    else:
+                        data = wearing
+                out[old_c] = data
             else:
                 # a swap whose file could not be read must be SAID, not silently skipped:
                 # the pick whose modifier was pruned for it would do nothing in game
@@ -663,6 +756,8 @@ class SkinApplier:
         hero_models: Dict[str, str] = {}
         self._final_sources: List[Tuple[str, dict, Optional[str]]] = []   # (item, source block, hero short name)
         self._swap_pairs: Dict[str, str] = {}
+        self._courier_skins: Dict[str, int] = {}          # stock path -> material group of the picked courier
+        self._ring_swapped = False                         # an emblem replaced the selection ring (needs the ring on)
         self._generated_sounds: Dict[str, bytes] = {}   # rebuilt .vsndevts_c scripts (announcers)
         self._kinetic_models: Dict[str, bytes] = {}      # hero models patched for kinetic gems
         kinetic_by_hero: Dict[str, List[dict]] = {}
@@ -831,8 +926,20 @@ class SkinApplier:
                 ids = find_default_ids(items, resolve_prefabs(own, prefabs), prefabs, defaults_cache)
                 mode = self.config.get("default_mode", "auto")
                 notes: List[str] = []
-                if cat in ("announcers", "mega_kills", "cursors", "shaders", "emblems") and mode != "create":
+                slot_name = str(src.get("item_slot") or own.get("item_slot") or "").strip().lower()
+                ownerless = slot_name in OWNERLESS_SLOTS
+                if ownerless:
+                    # a slot with no free item of its own (the multikill banner): the default search
+                    # may land on an unrelated entry, so only an entry of THIS slot counts
+                    ids = [i for i in ids if str(resolve_prefabs(items[i], prefabs).get("item_slot", "")).strip().lower() == slot_name]
+                if cat == "couriers":
+                    self._courier_swaps([resolve_prefabs(items[i], prefabs) for i in ids], src)
+                ring_swapped = False
+                if cat == "emblems" or (cat in ("announcers", "mega_kills", "cursors", "shaders") and mode != "create"):
                     n_sw = self._sound_cursor_swaps(cat, src, [items[i] for i in ids])
+                    if cat == "emblems" and n_sw:
+                        ring_swapped = True
+                        self._ring_swapped = True
                     if cat in ("announcers", "mega_kills"):
                         if n_sw:
                             notes.append(f"{n_sw} line(s) of the stock script now play the pack's voice "
@@ -844,7 +951,27 @@ class SkinApplier:
                                          "(its script was not found in the game files, or matched nothing)")
                     elif n_sw:
                         notes.append(f"{n_sw} game file(s) swapped (the cursor / effect files themselves)")
-                if mode == "create":
+                if ring_swapped:
+                    # The emblem's aura IS the selection ring now: that ring is drawn for the
+                    # player's own selection only. Writing the aura into items_game as well would
+                    # put it on every hero that has nothing equipped in that slot - teammates and
+                    # enemies included. What the ring cannot carry (an attack effect) still goes
+                    # through the item table, from the rest of the emblem's modifiers.
+                    rest = _emblem_without_aura(src)
+                    if rest is None:
+                        record(key, item_name, [], src)
+                        report[-1]["note"] = "; ".join(notes + ["drawn on your own selection ring, nobody else's"])
+                        continue
+                    src = rest
+                    notes.append("aura on your own selection ring; the rest through the item table")
+                if ownerless and not ids and mode != "create":
+                    # the picked item itself becomes the free item of its slot
+                    if item and isinstance(items.get(str(item.item_id)), dict):
+                        items[str(item.item_id)]["baseitem"] = "1"
+                        self._data_changed = True
+                        ids = [str(item.item_id)]
+                        notes.append("flagged as the free item of its slot")
+                elif mode == "create":
                     ids = []                                  # never touch Valve's own defaults
                 else:
                     for iid in ids:
@@ -857,6 +984,8 @@ class SkinApplier:
                     if carriers:
                         notes.append(f"also attached to the main item of {len(carriers)} heroes ({n} modifier(s))")
                 want_slot = (cat in self.MODEL_CATS) or (cat in self.EFFECT_CATS and emode in ("slot", "both"))
+                if ownerless and ids and mode != "create":
+                    want_slot = False                         # nothing to create: the free item exists now
                 if (want_slot and mode == "auto") or mode == "create" or (not ids and not carriers):
                     extra = self._create_default(items, resolve_prefabs(own, prefabs), src)
                     if extra:
@@ -929,7 +1058,7 @@ class SkinApplier:
                 if r.get("key", "").startswith(f"kinetic::{hero}::") and not r.get("error"):
                     # an honest no-change error (set above) is never overwritten
                     if not files and not extra:
-                        r["error"] = f"the hero's model could not be read from the game files"
+                        r["error"] = "the hero's model could not be read from the game files"
                     else:
                         r["note"] = note
 
@@ -943,9 +1072,12 @@ class SkinApplier:
         picked_ids = {str(it.item_id) for it in (
             self.database.items.get(n) for n in self.active_overrides.values())
             if it is not None}
+        self._gem_extra_own = {}
         for hero, rgb in self.gem_colors.items():
             short = hero.replace("npc_dota_hero_", "")
             sets = hero_sets(short)
+            extra_own = self._gem_own_folders(short, sets, items, prefabs)
+            self._gem_extra_own[short] = extra_own
             if not sets:
                 report.append({"key": f"gemcolor::{short}", "item": "custom colour",
                                "error": "nothing of this hero changes with a gem"})
@@ -962,10 +1094,10 @@ class SkinApplier:
                     # the ambient particle from the arcana with its own hung on it, everything
                     # baked in the chosen colour - so the colour shows on the DEFAULT set too,
                     # not only on an arcana that was bought and equipped
-                    files, failed, n_colors = prismatic.build_arcana(index, arcana_set, rgb, picked_ids)
+                    files, failed, n_colors = prismatic.build_arcana(index, arcana_set, rgb, picked_ids, extra_own)
                 if rest:
                     # one walk over the VPKs for every other gem-coloured set of the hero
-                    more, more_failed, more_colors = prismatic.recolor_sets(index, rest, rgb)
+                    more, more_failed, more_colors = prismatic.recolor_sets(index, rest, rgb, extra_own=extra_own)
                     for p, d in more.items():
                         files[p] = d            # a set's own folder beat the arcana's shared one
                     failed = failed + more_failed
@@ -1148,7 +1280,7 @@ class SkinApplier:
                 short = hero.replace("npc_dota_hero_", "")
                 sets = hero_sets(short)
                 if sets:
-                    n = prismatic.recolor_paths(out, sets, rgb)
+                    n = prismatic.recolor_paths(out, sets, rgb, getattr(self, "_gem_extra_own", {}).get(short, ()))
                     if n:
                         self.last_report.setdefault("gem_colored_pack_files", 0)
                         self.last_report["gem_colored_pack_files"] += n
@@ -1189,11 +1321,28 @@ class SkinApplier:
         return pat.sub("", text)
 
     def _autoexec_block(self) -> str:
-        return ""                      # HUD / minimap tweaks were removed on purpose: Chameleon only changes cosmetics
+        """The one line Chameleon ever keeps in autoexec.cfg: an emblem is drawn on the selection
+        ring, and Dota draws that ring only while r_draw_selected_ring is 1."""
+        if not getattr(self, "_ring_swapped", False):
+            return ""
+        return f"{self.AUTOEXEC_BEGIN}\nr_draw_selected_ring 1\n{self.AUTOEXEC_END}\n"
 
     def write_autoexec(self):
-        """Nothing is written any more; an old managed block from a previous version is removed."""
-        self.remove_autoexec_block()
+        """Keep the managed block in step with the picks (present with an emblem, gone without)."""
+        p = self.autoexec_path
+        old = p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
+        clean = self._strip_autoexec_block(old)
+        block = self._autoexec_block()
+        if block and clean and not clean.endswith("\n"):
+            clean += "\n"
+        new = clean + block
+        if new == old:
+            return
+        if new.strip():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(new, encoding="utf-8")
+        elif p.exists():
+            p.unlink()
 
     def remove_autoexec_block(self):
         p = self.autoexec_path
@@ -1201,6 +1350,8 @@ class SkinApplier:
             return
         text = p.read_text(encoding="utf-8", errors="ignore")
         clean = self._strip_autoexec_block(text)
+        if clean == text:
+            return
         if clean.strip():
             p.write_text(clean, encoding="utf-8")
         else:
@@ -1312,7 +1463,7 @@ class SkinApplier:
                 self.river_color_builder.add_to(builder)
             stage("extras", 0.4, "River")
             if self.background_builder.background_path:
-                n_bg = self.background_builder.add_to(builder, lambda m: stage("extras", 0.5, m),
+                self.background_builder.add_to(builder, lambda m: stage("extras", 0.5, m),
                                                       int(self.config.get("bg_blur", 0) or 0), int(self.config.get("bg_dim", 10) or 0))
                 self.last_report["background"] = {"replaced": list(self.background_builder.last_replaced), "error": self.background_builder.last_error}
             stage("extras", 0.8, "River")

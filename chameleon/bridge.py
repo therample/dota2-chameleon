@@ -1052,4 +1052,4 @@ class ChameleonBridge(QObject):
         }
 
 # ==============================================================================
-# HTML UI (same as original but with v13.0 branding)
+# HTML UI
