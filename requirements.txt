@@ -5,6 +5,5 @@ requests>=2.31
 pillow>=10
 # optional: zstd-compressed sound-event scripts and layouts (announcers, menu background)
 zstandard>=0.22
-# tests only
-vpk>=1.4
+# optional: Discord rich presence
 pypresence>=4.3

@@ -1,5 +1,33 @@
 # Changelog
 
+## 16.1.0
+
+Four in-game fixes, a rebuilt page transition and a cleanup pass. No parser change: the database cache of 16.0.x keeps working.
+
+### Fixed - in game
+- **Attack effect of the Enigmatic Emblem of the Diretide (all four colours) was lost** after the emblem moved to the selection ring: the ring carries the aura only. The attack effect (`diretide_effect`) still goes through the item table, the aura and the loadout-only copies do not.
+- **Emblem on teammates and enemies.** An emblem was written into the item table as well as onto the selection ring; the item table's free items are shared by every hero with nothing equipped in that slot, so everyone showed it. An emblem now replaces the selection ring only (drawn for your own selection) and leaves the item table alone. `r_draw_selected_ring 1` is kept in the managed `autoexec.cfg` block while an emblem is picked and removed on Restore. If the effect cannot be put on the ring, the old item-table route is still used.
+- **Courier with effects but without its skin.** In a match the server names the default courier, so only the default courier's model paths are loaded. A picked courier's models (`courier`, `courier_flying`) are now written under those paths, the way courier mods do it, in the material group (`skin`) the pick wears.
+- **Multikill banners.** The slot has no free item of its own, so the picked banner is flagged as the free item of its slot (as d2mm does) instead of getting a made-up "Default" copy.
+- **Wrong colour on newer items of a gem-coloured set (Terrorblade and others).** The fixed table of folders left out cosmetics added to the set later; their own colours stayed. The folders of the effects of the items you wear on the hero, of the other items of their item sets, and of the effects those start, now follow the gem colour as the arcana's own.
+
+### Fixed - catalog (checked against the current items_game.txt, 26,809 items)
+- Four league / compendium couriers (Snaggletooth Jerry, The Gama Brothers, Pudgling, Hyeonmu) were hidden because their wearable type contains the word "league" or "compendium"; for slots that are catalog entries by themselves the type no longer blocks them.
+- "Test of the Basilisk Lord" (loading screen and the five set items) was hidden by a filter meant for Valve's internal test entries; only real test entries are internal now.
+
+### Improved - speed
+- Prefab resolution (27,000 items on every database build) copies the parsed tree with a plain recursion instead of `copy.deepcopy`, and merges in place instead of copying at every level.
+
+### Improved - interface
+- Page change rebuilt: the new page is rendered while invisible, then fades in with one short slide while the old one fades out (0.2 s / 0.1 s). Before, the page was shown with its previous content and re-rendered under a running animation, which was the flashing and the layer overlap.
+- Per-card entry animations are gone; permanent GPU layers on every page are gone (layers exist only while a page animates).
+- Web fonts load without blocking the first paint; hot elements (buttons, chips, hero cards, navigation, search) animate named properties instead of `all`; calmer hover scale on cards.
+- One loading-screen definition instead of three stacked overrides; Chromium switches live in one module (`chameleon/chromium.py`) and also stop background painting pauses of the frameless window.
+
+### Code
+- Removed unused variables, a bare `except`, a duplicated import and stale comments.
+- The test suite and its CI workflow are no longer part of the repository.
+
 ## 16.0.8
 
 Interface and startup fixes. No parser change: the database cache of 16.0.7 keeps working.

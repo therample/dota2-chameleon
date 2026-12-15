@@ -1,23 +1,10 @@
 #!/usr/bin/env python3
 """Entry point:  python run.py"""
-import os
+from chameleon import chromium
 
-# Set BEFORE any Qt import so the flag is guaranteed to reach Chromium's render process:
-# native window-occlusion tracking repaints the whole frameless view from black in a loop
-# on some Windows systems. Details in chameleon/window.py.
-_parts = [p for p in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split() if p]
-if not any("CalculateNativeWinOcclusion" in p for p in _parts):
-    _merged = False
-    for _i, _p in enumerate(_parts):
-        if _p.startswith("--disable-features="):
-            _parts[_i] = _p + ",CalculateNativeWinOcclusion"
-            _merged = True
-            break
-    if not _merged:
-        _parts.append("--disable-features=CalculateNativeWinOcclusion")
-os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(_parts)
+chromium.configure()          # before any Qt import: the switches have to reach the render process
 
-from chameleon.window import main
+from chameleon.window import main  # noqa: E402
 
 if __name__ == "__main__":
     main()
