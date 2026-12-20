@@ -2,7 +2,7 @@
 import re
 from typing import Tuple, Dict, List, Optional
 
-from .vtex import decode_vtex_c, png_has_yellow_cast
+from .vtex import decode_vtex_c
 
 _STRIP_PREFIXES = ("s2r://", "panorama://", "file://")
 
@@ -62,8 +62,16 @@ def candidates_from_inventory_path(icon_path: str) -> List[str]:
     return list(dict.fromkeys(out))
 
 
-def hero_candidates(short_name: str) -> List[str]:
+def hero_candidates(short_name: str, portrait: bool = False) -> List[str]:
     sn = short_name.lower()
+    if portrait:
+        # Keep lookup strict to the selection folder: never return a square icon.
+        return [
+            f"panorama/images/heroes/selection/npc_dota_hero_{sn}_png.vtex_c",
+            f"panorama/images/heroes/selection/{sn}_png.vtex_c",
+            f"panorama/images/heroes/selection/npc_dota_hero_{sn}_jpg.vtex_c",
+            f"panorama/images/heroes/selection/{sn}_jpg.vtex_c",
+        ]
     return [f"panorama/images/heroes/{sn}_png.vtex_c", f"panorama/images/heroes/npc_dota_hero_{sn}_png.vtex_c",
             f"panorama/images/heroes/selection/npc_dota_hero_{sn}_png.vtex_c", f"panorama/images/heroes/icons/{sn}_png.vtex_c",
             f"panorama/images/heroes/crops/{sn}_png.vtex_c"]
@@ -173,7 +181,7 @@ class IconSource:
                 best, score = path, r
         return best if score >= 0.62 else None
 
-    def _decode(self, path: str, reject_yellow: bool = False) -> Optional[bytes]:
+    def _decode(self, path: str) -> Optional[bytes]:
         r = self._find(path)
         if r is None:
             return None
@@ -181,16 +189,12 @@ class IconSource:
         if not raw:
             return None
         if raw[:4] == b"\x89PNG":
-            # a plain .png in the VPK is also a hero-picture candidate: a yellow cast must be
-            # rejected here too, or the tinted picture would reach the interface unchanged
-            if reject_yellow and png_has_yellow_cast(raw):
-                return None
             return raw
-        return decode_vtex_c(raw, reject_yellow=reject_yellow)
+        return decode_vtex_c(raw)
 
-    def load(self, candidates: List[str], folder_base: str = "", reject_yellow: bool = False) -> Optional[bytes]:
+    def load(self, candidates: List[str], folder_base: str = "") -> Optional[bytes]:
         for c in candidates:
-            png = self._decode(c, reject_yellow)
+            png = self._decode(c)
             if png:
                 return png
         folders = [folder_base]
@@ -200,17 +204,21 @@ class IconSource:
             if base and "/" in base:
                 hit = self._same_folder_pick(base)
                 if hit:
-                    png = self._decode(hit, reject_yellow)
+                    png = self._decode(hit)
                     if png:
                         return png
         hit = self._stem_pick(folder_base) if folder_base and "/" in folder_base else None
-        png = self._decode(hit, reject_yellow) if hit else None
+        png = self._decode(hit) if hit else None
         return None if looks_like_stub(png) else png
 
     def item_icon(self, icon_path: str, item_short: str = "", reject_cast: bool = False) -> Optional[bytes]:
         base = _clean(icon_path)
-        return self.load(candidates_from_inventory_path(icon_path), base, reject_cast)
+        return self.load(candidates_from_inventory_path(icon_path), base)
 
     def hero_icon(self, short_name: str, reject_cast: bool = True) -> Optional[bytes]:
-        # hero art that decodes with a yellow cast is rejected -> the CDN portrait is used instead
-        return self.load(hero_candidates(short_name), reject_yellow=reject_cast)
+        # Default compact hero image.
+        return self.load(hero_candidates(short_name))
+
+    def hero_portrait_icon(self, short_name: str) -> Optional[bytes]:
+        # Tall selection portrait, extracted from the same mounted game VPKs.
+        return self.load(hero_candidates(short_name, portrait=True))

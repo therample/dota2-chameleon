@@ -19,8 +19,7 @@ from .webicons import (WebCache, source_plan, sniff_picture, listing_icon_url, C
 # Settings (Settings > Icons):
 #   source : applies to HERO pictures. auto = Steam CDN first, then game files | game = game files only | cdn = Steam CDN only
 #   item_source : item pictures. game = game files only | web = the wiki / the market only | auto = game files, then the web
-#   cast   : pictures read from the game files that have a yellow cast are rejected
-# The disk cache file name contains the profile, so changing a setting never shows icons made under another one.
+# # The disk cache file name contains the profile, so changing a setting never shows icons made under another one.
 # ==============================================================================
 
 HERO_CDN = ["https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/{short}.png",
@@ -84,10 +83,9 @@ class _Worker(QThread):
             kind, key, a, b, cast = task
             self.msleep(1)                    # a breath for the window thread between two pictures
             try:
-                # the cast check applies to ITEM pictures too: a texture that decodes into the yellow
-                # garbage (read from the wrong offset) must be refused, not shown - the item then falls
-                # back to its web picture or the placeholder, exactly like the hero pictures do.
-                png = self.source.hero_icon(a, cast) if kind == "hero" else self.source.item_icon(a, b, cast)
+                png = (self.source.hero_icon(a, cast) if kind == "hero" else
+                       self.source.hero_portrait_icon(a) if kind == "hero_portrait" else
+                       self.source.item_icon(a, b, cast))
             except Exception as e:
                 log.error("icon worker %s: %s", key, e)
                 png = None
@@ -290,7 +288,7 @@ class _Hub(QObject):
         self.paths: Dict[str, str] = {}
         self.replies: List[QNetworkReply] = []
         self.source = "auto"
-        self.cast = True                 # the tinted-picture fix is part of the decoder now, always on
+        self.cast = False                # retained for compatibility; no colour-based image rejection
         self.item_source = "auto"
         self.web_names: Dict[str, str] = {}
         self.web = _WebFetch(self)
@@ -298,7 +296,7 @@ class _Hub(QObject):
 
     @property
     def profile(self) -> str:
-        return f"{self.source}{int(self.cast)}{self.item_source[0]}"
+        return f"{self.source}n{self.item_source[0]}"
 
     def reset(self):
         self.cache.clear()
@@ -372,7 +370,7 @@ class _Hub(QObject):
         if data and self._store(key, data):
             self.stats["from_vpk"] += 1
             return
-        if key.startswith("hero_") and self.source == "auto":      # game files had nothing: Steam as the backup
+        if key.startswith("hero_") and not key.startswith("hero_portrait_") and self.source == "auto":      # game files had nothing: Steam as the backup
             return self.cdn_for(key)
         if not key.startswith("hero_") and self.item_source in ("auto", "web"):
             name = self.web_names.pop(key, "")                     # game files had no picture: ask the web
@@ -429,13 +427,12 @@ class IconManager:
     @classmethod
     def configure(cls, source: str = "auto", cast: bool = True, item_source: str = "game") -> bool:
         """Apply the icon settings. Returns True when they changed (the page must re-request its icons).
-        The tinted-picture fix (cast) has no setting any more: it is always on; the parameter stays
-        so tests and callers can state it."""
+        The cast parameter is retained for compatibility; image decoding no longer rejects pictures by colour."""
         hub = cls._hub()
         source = source if source in ("auto", "game", "cdn") else "auto"
         item_source = item_source if item_source in ("game", "web", "auto") else "game"
-        changed = (source != hub.source) or (bool(cast) != hub.cast) or (item_source != hub.item_source)
-        hub.source, hub.cast, hub.item_source = source, bool(cast), item_source
+        changed = (source != hub.source) or (item_source != hub.item_source)
+        hub.source, hub.cast, hub.item_source = source, False, item_source
         if changed:
             hub.reset()
         return changed
@@ -505,13 +502,12 @@ class IconManager:
                 hub.pending.add(key)
                 path = (icon_path or KINETIC_GEM_ICON).strip() or KINETIC_GEM_ICON
                 hub.paths[key] = path
-                hub.worker.add(("item", key, path, name, False))   # no cast check: the gem
-                # photo is amber/orange, the yellow-cast guard must not refuse the game's art
+                hub.worker.add(("item", key, path, name, False))
             return key, KINETIC_GEM_ICON_B64
-        if kind == "hero":
+        if kind in ("hero", "hero_portrait"):
             short = name.replace("npc_dota_hero_", "")
-            key = f"hero_{short}"
-            task = ("hero", key, short, "", hub.cast)
+            key = f"hero_portrait_{short}" if kind == "hero_portrait" else f"hero_{short}"
+            task = (kind, key, short, "", hub.cast)
         else:
             # the kinetic branch below was unreachable (a kinetic always returns at the
             # shared icon above) - removed, so this is the plain item path only.
@@ -531,7 +527,7 @@ class IconManager:
             hub.cdn_for(key, then_game=(lambda: hub.worker.add(task)) if hub.worker else None)
                                                    # Steam first; when the CDN has nothing (or is
                                                    # unreachable), the game's own files answer
-        elif kind != "hero" and hub.item_source == "web":
+        elif kind not in ("hero", "hero_portrait") and hub.item_source == "web":
             if not kinetic:
                 hub.web.ask(key, web_name or name)            # the web only (no game files)
             else:

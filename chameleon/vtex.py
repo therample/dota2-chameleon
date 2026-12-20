@@ -449,106 +449,6 @@ def _looks_ycocg(rgba: bytearray) -> bool:
     return lo_n < 100 or lo_sum <= lo_n * 150
 
 
-def png_has_yellow_cast(png: bytes) -> bool:
-    """
-    True when a PNG image (as stored inside a PNG_DXT5 / PNG_RGBA8888 texture, or a plain .png file) has the
-    yellow cast - 8-bit non-interlaced RGB / RGBA PNGs only. Anything else returns False so the picture is
-    kept: the check must never reject something it could not read. Most Dota panorama icons are embedded
-    PNGs, and the tinted-hero-picture setting has to work for them too.
-    """
-    px = _png_pixels(png)
-    return px is not None and yellow_cast(px)
-
-
-def _png_pixels(data: bytes) -> Optional[bytes]:
-    """RGBA pixels of an 8-bit non-interlaced RGB (2) / RGBA (6) PNG, or None for any other layout."""
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    pos, idat, w, h, nch = 8, bytearray(), 0, 0, 0
-    while pos + 8 <= len(data):
-        ln = int.from_bytes(data[pos:pos + 4], "big")
-        typ = data[pos + 4:pos + 8]
-        body = data[pos + 8:pos + 8 + ln]
-        pos += 12 + ln
-        if typ == b"IHDR":
-            if len(body) < 13:
-                return None
-            w, h = int.from_bytes(body[0:4], "big"), int.from_bytes(body[4:8], "big")
-            depth, ctype, interlace = body[8], body[9], body[12]
-            if depth != 8 or interlace != 0 or ctype not in (2, 6) or w <= 0 or h <= 0 or w > 8192 or h > 8192:
-                return None
-            nch = 3 if ctype == 2 else 4
-        elif typ == b"IDAT":
-            idat += body
-        elif typ == b"IEND":
-            break
-    if nch == 0 or not idat:
-        return None
-    try:
-        raw = zlib.decompress(bytes(idat))
-    except zlib.error:
-        return None
-    stride = w * nch
-    if len(raw) < (stride + 1) * h:
-        return None
-    out = bytearray(stride * h)
-    prev = bytearray(stride)
-    for y in range(h):
-        at = y * (stride + 1)
-        f = raw[at]
-        line = bytearray(raw[at + 1:at + 1 + stride])
-        if f == 1:
-            for i in range(nch, stride):
-                line[i] = (line[i] + line[i - nch]) & 255
-        elif f == 2:
-            for i in range(stride):
-                line[i] = (line[i] + prev[i]) & 255
-        elif f == 3:
-            for i in range(stride):
-                left = line[i - nch] if i >= nch else 0
-                line[i] = (line[i] + (left + prev[i]) // 2) & 255
-        elif f == 4:
-            for i in range(stride):
-                a = line[i - nch] if i >= nch else 0
-                b = prev[i]
-                c = prev[i - nch] if i >= nch else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                line[i] = (line[i] + pr) & 255
-        out[y * stride:(y + 1) * stride] = line
-        prev = line
-    if nch == 3:                                        # RGB -> RGBA
-        rgba = bytearray(w * h * 4)
-        for i in range(w * h):
-            rgba[i * 4:i * 4 + 3] = out[i * 3:i * 3 + 3]
-            rgba[i * 4 + 3] = 255
-        return bytes(rgba)
-    return bytes(out)
-
-
-def yellow_cast(rgba: bytes) -> bool:
-    """
-    True when an image is dominated by a yellow or yellow-GREEN cast (R and G high, B far lower) - the signature of a
-    mis-decoded or wrong texture. Pure green (R low) and orange/red (G low) pictures are NOT flagged.
-    """
-    n = len(rgba) // 4
-    if n == 0:
-        return False
-    r = g = b = c = 0
-    for i in range(0, n, 5):
-        o = i * 4
-        if rgba[o + 3] > 128:
-            r += rgba[o]; g += rgba[o + 1]; b += rgba[o + 2]; c += 1
-    if c < 3:
-        return False
-    r, g, b = r / c, g / c, b / c
-    hi = max(r, g)
-    if hi < 105 or b >= 0.5 * hi or hi - b <= 55:
-        return False
-    return (r >= 0.55 * g) if g >= r else (g >= 0.75 * r)
-
-
 def _embedded_at(data: bytes, start: int) -> Optional[bytes]:
     """
     The picture a .vtex_c carries whole, when `start` (the resource header's first u32 - the way
@@ -613,9 +513,8 @@ def _embedded_scan(data: bytes, not_before: int = 0) -> Optional[bytes]:
     return None
 
 
-def decode_vtex_c(data: bytes, reject_yellow: bool = False) -> Optional[bytes]:
-    """PNG (or the embedded JPEG/PNG/WEBP) bytes for mip 0, or None when the format isn't supported
-    (or, with reject_yellow, when the decoded picture has a yellow cast and should not be trusted)."""
+def decode_vtex_c(data: bytes) -> Optional[bytes]:
+    """PNG (or the embedded JPEG/PNG/WEBP) bytes for mip 0, or None when the format is unsupported."""
     try:
         # the embedded picture first, WITHOUT asking the format byte: this is the one path that
         # covers most panorama icons. Two tries: the offset the header names (d2mm's read), and
@@ -625,8 +524,6 @@ def decode_vtex_c(data: bytes, reject_yellow: bool = False) -> Optional[bytes]:
         if embedded is None:
             embedded = _embedded_scan(data)
         if embedded is not None:
-            if reject_yellow and embedded[:4] == b"\x89PNG" and png_has_yellow_cast(embedded):
-                return None                           # tinted picture: refuse it like a mis-decoded one
             return embedded
         tex = VTex(data)
         w, h, fmt = tex.width, tex.height, tex.format
@@ -651,8 +548,6 @@ def decode_vtex_c(data: bytes, reject_yellow: bool = False) -> Optional[bytes]:
                 if end < 0 or end + 8 > len(tail) or tail[end + 8:].strip(b"\x00"):
                     return None
                 tail = tail[:end + 8]                        # the picture, without the padding
-                if reject_yellow and png_has_yellow_cast(tail):
-                    return None
             return tail
         raw = tex.mip0_bytes()
         ycocg = False
@@ -698,8 +593,6 @@ def decode_vtex_c(data: bytes, reject_yellow: bool = False) -> Optional[bytes]:
             for y in range(ch):
                 cut += rgba[y * stride:(y * stride) + cw * 4]
             rgba, w, h = cut, cw, ch
-        if reject_yellow and yellow_cast(bytes(rgba)):
-            return None
         return encode_png(bytes(rgba), w, h)
     except Exception:
         return None

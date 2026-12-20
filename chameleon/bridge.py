@@ -724,6 +724,13 @@ class ChameleonBridge(QObject):
         key, b64 = IconManager.request("hero", hero_name, "", size)
         return b64
 
+    @Slot(str, int, result=str)
+    def get_hero_portrait_icon(self, hero_name, size):
+        # Uses IconManager's asynchronous VPK extraction/cache and iconReady signal,
+        # exactly like the compact hero icons; only the source texture differs.
+        key, b64 = IconManager.request("hero_portrait", hero_name, "", size)
+        return b64
+
     @Slot(str, str, int, result=str)
     def get_item_icon(self, combined_name, icon_path, size):
         item_name = combined_name.split("@@@")[0]
