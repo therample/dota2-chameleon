@@ -25,6 +25,8 @@ class ReleaseTests(unittest.TestCase):
                 self.addCleanup(logging.getLogger().removeHandler, handler)
         self.window = window
         self.common = common
+        # Another test module may have imported presets under a now-deleted home.
+        self.enterContext(patch("chameleon.presets.PRESETS_DIR", self.root / "presets"))
         for key in ("CONFIG_DIR", "CONFIG_FILE"):
             setting = patch.object(window, key, self.root if key == "CONFIG_DIR" else self.root / "config.json")
             setting.start()
