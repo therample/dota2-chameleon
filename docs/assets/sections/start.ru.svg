@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="72" role="img" aria-labelledby="title" xml:lang="ru">
+  <title id="title">Быстрый старт</title>
+  <style>
+    .light { opacity:.76 }
+    @media (max-width:660px) {
+      .waves { opacity:.27 }
+    }
+    @media (max-width:500px) {
+      .waves { opacity:.13 }
+    }
+    @keyframes ripple {
+      0%,100% { transform:translate(1px,-3px) }
+      50% { transform:translate(17px,4px) }
+    }
+    @keyframes glow {
+      0%,100% { opacity:.48 }
+      55% { opacity:.96 }
+    }
+    @keyframes lift {
+      0%,35%,76%,100% { transform:translate(0,0) }
+      46% { transform:translate(-1px,1px) }
+      58% { transform:translate(1.6px,-1.6px) }
+    }
+    @keyframes flame {
+      0%,36%,78%,100% { opacity:.62 }
+      55% { opacity:1; transform:translate(-1px,1px) }
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      .flow { animation:ripple 9s ease-in-out infinite }
+      .light { animation:glow 8s ease-in-out infinite }
+      .rocket { animation:lift 5.4s ease-in-out infinite }
+      .flame { animation:flame 5.4s ease-in-out infinite }
+    }
+  </style>
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y2=".23">
+      <stop stop-color="#1b1b1b"/><stop offset=".46" stop-color="#0b0b0b"/><stop offset="1" stop-color="#191919"/>
+    </linearGradient>
+    <linearGradient id="silver" x2=".28" y2="1">
+      <stop stop-color="#fff"/><stop offset=".44" stop-color="#f8f8f8"/><stop offset="1" stop-color="#bebebe"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2="0">
+      <stop stop-color="#888"/><stop offset=".22" stop-color="#383838"/><stop offset=".67" stop-color="#333"/><stop offset=".9" stop-color="#888"/><stop offset="1" stop-color="#454545"/>
+    </linearGradient>
+    <linearGradient id="silk" gradientUnits="userSpaceOnUse" x1="-385" x2="0" y1="0" y2="0">
+      <stop stop-color="#888" stop-opacity="0"/><stop offset=".36" stop-color="#aaa" stop-opacity=".2"/>
+      <stop offset=".62" stop-color="#ddd" stop-opacity=".66"/><stop offset=".87" stop-color="#aaa" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#999" stop-opacity=".2"/>
+    </linearGradient>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="17" height="17">
+      <circle cx="7" cy="8" r=".8" fill="#ddd" opacity=".1"/>
+    </pattern>
+    <clipPath id="frame"><rect width="100%" height="72" rx="14"/></clipPath>
+    <g id="wave-lines" fill="none" stroke="url(#silk)" stroke-width=".92">
+        <path d="M-400 30C-306 42-250 -28-181 36S-71 27 23 -18"/>
+        <path d="M-400 32C-306 48-250 -25-181 34S-71 33 23 -13"/>
+        <path d="M-400 34C-306 54-250 -22-181 32S-71 39 23 -8"/>
+        <path d="M-400 36C-306 60-250 -19-181 30S-71 45 23 -3"/>
+        <path d="M-400 38C-306 66-250 -16-181 28S-71 51 23 2"/>
+        <path d="M-400 40C-306 72-250 -13-181 26S-71 57 23 7"/>
+        <path d="M-400 42C-306 78-250 -10-181 24S-71 63 23 12"/>
+        <path d="M-400 44C-306 84-250 -7-181 22S-71 69 23 17"/>
+        <path d="M-400 46C-306 90-250 -4-181 20S-71 75 23 22"/>
+        <path d="M-400 48C-306 96-250 -1-181 18S-71 81 23 27"/>
+        <path d="M-400 50C-306 102-250 2-181 16S-71 87 23 32"/>
+        <path d="M-400 52C-306 108-250 5-181 14S-71 93 23 37"/>
+        <path d="M-400 54C-306 114-250 8-181 12S-71 99 23 42"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="100%" height="72" rx="14" fill="url(#panel)"/>
+    <rect width="100%" height="72" rx="14" fill="url(#grid)"/>
+    <g class="waves">
+      <g class="flow">
+        <use href="#wave-lines" x="100%" class="light"/>
+      </g>
+    </g>
+    <rect width="100%" height="72" rx="14" stroke="url(#rim)" stroke-width="2" fill="none"/>
+    <svg width="100%" height="72" viewBox="0 0 460 72" preserveAspectRatio="xMinYMid meet">
+      <g transform="translate(16 14)">
+        <rect y="2" width="44" height="44" rx="12" fill="#000" opacity=".55"/>
+        <rect x=".5" y=".5" width="43" height="43" rx="11.5" stroke="#fff" stroke-opacity=".5" fill="url(#silver)"/>
+        <g transform="translate(9 9)" fill="none" stroke="#111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <g class="rocket">
+            <path d="M8.8 12.5C10.8 8 15 3.2 23 3c0 8-5.2 12.2-9.6 14.2Z"/>
+            <path d="M11.5 8H7.7Q5 8 3 12l5.8.5M18 14.5v3.8q0 2.7-4 4.7l-.6-5.8"/>
+            <circle cx="17.2" cy="8.8" r="1.75"/>
+          </g>
+          <path class="flame" d="M10 19.2c-.35 2.6-3.1 3.4-6.1 3.9.4-3 1.2-5.7 3.9-6.1"/>
+        </g>
+      </g>
+      <!-- Unbounded 645. See chameleon/ui/fonts/Unbounded-OFL.txt. -->
+      <path transform="translate(78 44.2) scale(.1)" fill="url(#silver)" fill-rule="nonzero" d="
+        M50 -116H133Q156 -116 172 -108Q187 -101 194 -88Q202 -75 202 -58Q202 -40 194 -27Q185 -14 170 -7Q155 0 133 0H12L27 -98L12 -188H187V-150H43L61 -173L74 -98L61 -13L42 -36H127Q139 -36 146 -42Q153 -48 153 -59Q153 -70 146 -76Q139 -82 127 -82H50Z
+        M391 -143H440V0H391ZM223 0V-143H271V-12L256 -34H308Q318 -34 324 -39Q329 -44 329 -53Q329 -62 324 -67Q318 -71 308 -71H256V-104H316Q335 -104 349 -98Q363 -91 370 -79Q378 -68 378 -52Q378 -36 370 -25Q363 -13 349 -6Q335 0 317 0Z
+        M636 -60Q634 -41 622 -26Q610 -12 591 -4Q573 4 549 4Q523 4 503 -5Q483 -15 472 -32Q461 -49 461 -71Q461 -94 472 -111Q483 -128 503 -137Q523 -147 549 -147Q573 -147 591 -139Q610 -131 622 -116Q634 -102 636 -83H588Q585 -96 575 -103Q564 -110 549 -110Q537 -110 529 -106Q520 -101 515 -93Q510 -84 510 -71Q510 -59 515 -50Q520 -41 529 -37Q537 -32 549 -32Q564 -32 575 -40Q585 -47 588 -60Z
+        M700 -126H749V0H700ZM645 -143H804V-106H645Z
+        M821 -143H869V-101L867 -94V-56L869 -45V41H821ZM854 -71Q857 -94 868 -111Q878 -128 894 -137Q910 -147 930 -147Q951 -147 967 -137Q983 -128 992 -111Q1001 -94 1001 -71Q1001 -49 992 -32Q983 -15 967 -5Q951 4 930 4Q910 4 894 -5Q878 -15 868 -32Q857 -49 854 -71ZM952 -71Q952 -82 947 -91Q943 -100 934 -105Q926 -109 916 -109Q905 -109 896 -105Q886 -100 879 -91Q872 -82 868 -71Q872 -60 879 -52Q886 -43 896 -38Q905 -33 916 -33Q926 -33 934 -38Q943 -43 947 -52Q952 -60 952 -71Z
+        M1191 -143H1239V0H1191ZM1023 0V-143H1071V-12L1056 -34H1108Q1118 -34 1123 -39Q1129 -44 1129 -53Q1129 -62 1123 -67Q1118 -71 1108 -71H1056V-104H1116Q1134 -104 1148 -98Q1162 -91 1170 -79Q1178 -68 1178 -52Q1178 -36 1170 -25Q1162 -13 1149 -6Q1135 0 1116 0Z
+        M1268 0V-143H1315V-26L1305 -29L1382 -143H1445V0H1397V-119L1408 -116L1328 0ZM1355 -155Q1329 -155 1314 -167Q1298 -180 1294 -203H1332Q1334 -193 1340 -188Q1346 -182 1355 -182Q1364 -182 1370 -188Q1376 -193 1378 -203H1415Q1411 -180 1396 -167Q1380 -155 1355 -155Z
+        M1703 -60Q1701 -41 1689 -26Q1677 -12 1658 -4Q1639 4 1616 4Q1590 4 1570 -5Q1550 -15 1539 -32Q1528 -49 1528 -71Q1528 -94 1539 -111Q1550 -128 1570 -137Q1590 -147 1616 -147Q1639 -147 1658 -139Q1677 -131 1689 -116Q1701 -102 1703 -83H1655Q1652 -96 1641 -103Q1631 -110 1616 -110Q1604 -110 1595 -106Q1586 -101 1582 -93Q1577 -84 1577 -71Q1577 -59 1582 -50Q1586 -41 1595 -37Q1604 -32 1616 -32Q1631 -32 1642 -40Q1652 -47 1655 -60Z
+        M1767 -126H1815V0H1767ZM1712 -143H1870V-106H1712Z
+        M2017 0 2010 -52 2017 -71 2010 -91 2017 -143H2067L2058 -71L2067 0ZM2029 -71Q2025 -49 2015 -32Q2004 -15 1988 -5Q1972 4 1952 4Q1931 4 1915 -5Q1899 -15 1890 -32Q1881 -49 1881 -71Q1881 -94 1890 -111Q1899 -128 1915 -137Q1931 -147 1952 -147Q1972 -147 1988 -137Q2004 -128 2015 -111Q2025 -94 2029 -71ZM1930 -71Q1930 -60 1935 -52Q1940 -43 1948 -38Q1956 -33 1966 -33Q1977 -33 1987 -38Q1996 -43 2004 -52Q2011 -60 2015 -71Q2011 -82 2004 -91Q1996 -100 1987 -105Q1977 -109 1966 -109Q1956 -109 1948 -105Q1940 -100 1935 -91Q1930 -82 1930 -71Z
+        M2092 -143H2140V-101L2138 -94V-56L2140 -45V41H2092ZM2125 -71Q2128 -94 2139 -111Q2149 -128 2165 -137Q2181 -147 2201 -147Q2222 -147 2238 -137Q2254 -128 2263 -111Q2272 -94 2272 -71Q2272 -49 2263 -32Q2254 -15 2238 -5Q2222 4 2201 4Q2181 4 2165 -5Q2149 -15 2139 -32Q2128 -49 2125 -71ZM2223 -71Q2223 -82 2218 -91Q2214 -100 2206 -105Q2197 -109 2187 -109Q2176 -109 2167 -105Q2157 -100 2150 -91Q2143 -82 2139 -71Q2143 -60 2150 -52Q2157 -43 2167 -38Q2176 -33 2187 -33Q2197 -33 2206 -38Q2214 -43 2218 -52Q2223 -60 2223 -71Z
+        M2338 -126H2386V0H2338ZM2283 -143H2441V-106H2283Z"/>
+    </svg>
+  </g>
+</svg>

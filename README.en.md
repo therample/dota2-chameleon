@@ -28,19 +28,19 @@
 
 </details>
 
-## Quick start
+# <a name="quick-start"></a><img src="docs/assets/sections/start.en.svg" width="100%" height="72" alt="Quick start">
 
 **Windows 10/11 x64** · Steam · Dota 2
 
 Chameleon writes your selection to a separate VPK. Changes are local and your account inventory stays the same.
 
-### 1. Download and run
+## 1. Download and run
 
 Close Dota 2. If you're upgrading, save your loadout in **Presets** and click **Restore** in the old version.
 
 Download `Chameleon-16.2.0-win-x64.exe` and the matching `.sha256` file from the [same release](https://github.com/therample/dota2-chameleon/releases/latest). [Check the checksum](ANTIVIRUS_notice_en.md) and run the EXE.
 
-### 2. Build your loadout
+## 2. Build your loadout
 
 Wait for the catalog to load. If Chameleon can't find Dota 2, select the installation folder containing `game\dota\pak01_dir.vpk`.
 
@@ -48,13 +48,13 @@ Wait for the catalog to load. If Chameleon can't find Dota 2, select the install
 - Choose items in **Heroes** and **Catalog**. Disable unwanted changes in **Selected**.
 - Save your loadout in **Presets** to reuse it later.
 
-### 3. Apply your changes
+## 3. Apply your changes
 
 Click **Apply**, wait for the build to finish and review **Settings → Last result**. Click **Launch** to send the current launch parameters to Steam.
 
 > **By default, exiting Chameleon removes the mod and clears the current selection.** Keep Chameleon open until the game closes or turn off **Restore on exit**. Saved presets remain available.
 
-## Features
+# <a name="features"></a><img src="docs/assets/sections/features.en.svg" width="100%" height="72" alt="Features">
 
 | Section | What you can do |
 |:---|:---|
@@ -75,7 +75,7 @@ Click **Apply**, wait for the build to finish and review **Settings → Last res
 
 </details>
 
-## Restore and limitations
+# <a name="restore-and-limitations"></a><img src="docs/assets/sections/restore.en.svg" width="100%" height="72" alt="Restore and limitations">
 
 To remove the mod manually, close the game and click **Restore**. Do this before removing the EXE.
 
@@ -92,7 +92,7 @@ Chameleon writes `game\chameleon_tool\pak01_dir.vpk` and edits `gameinfo_branchs
 
 </details>
 
-## Build from source
+# <a name="build-from-source"></a><img src="docs/assets/sections/build.en.svg" width="100%" height="72" alt="Build from source">
 
 From the repository root in PowerShell with Python 3.15 x64, follow the [clean build commands](docs/BuildCommand.txt). They create a virtual environment and an EXE in `dist/`. After installing the dependencies, run the app from source with the following command.
 

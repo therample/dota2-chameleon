@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="72" role="img" aria-labelledby="title" xml:lang="ru">
+  <title id="title">Возможности</title>
+  <style>
+    .light { opacity:.76 }
+    @media (max-width:660px) {
+      .waves { opacity:.27 }
+    }
+    @media (max-width:500px) {
+      .waves { opacity:.13 }
+    }
+    @keyframes ripple {
+      0%,100% { transform:translate(1px,-3px) }
+      50% { transform:translate(17px,4px) }
+    }
+    @keyframes glow {
+      0%,100% { opacity:.48 }
+      55% { opacity:.96 }
+    }
+    @keyframes tiles {
+      0%,32%,64%,100% { transform:translateY(0) }
+      46% { transform:translateY(-1.8px) }
+      55% { transform:translateY(.45px) }
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      .flow { animation:ripple 9s ease-in-out infinite }
+      .light { animation:glow 8s ease-in-out infinite }
+      .tiles rect { animation:tiles 5.5s ease-in-out infinite }
+      .tiles rect:nth-child(2) { animation-delay:.16s }
+      .tiles rect:nth-child(3) { animation-delay:.32s }
+      .tiles rect:nth-child(4) { animation-delay:.48s }
+    }
+  </style>
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y2=".23">
+      <stop stop-color="#1b1b1b"/><stop offset=".46" stop-color="#0b0b0b"/><stop offset="1" stop-color="#191919"/>
+    </linearGradient>
+    <linearGradient id="silver" x2=".28" y2="1">
+      <stop stop-color="#fff"/><stop offset=".44" stop-color="#f8f8f8"/><stop offset="1" stop-color="#bebebe"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2="0">
+      <stop stop-color="#888"/><stop offset=".22" stop-color="#383838"/><stop offset=".67" stop-color="#333"/><stop offset=".9" stop-color="#888"/><stop offset="1" stop-color="#454545"/>
+    </linearGradient>
+    <linearGradient id="silk" gradientUnits="userSpaceOnUse" x1="-385" x2="0" y1="0" y2="0">
+      <stop stop-color="#888" stop-opacity="0"/><stop offset=".36" stop-color="#aaa" stop-opacity=".2"/>
+      <stop offset=".62" stop-color="#ddd" stop-opacity=".66"/><stop offset=".87" stop-color="#aaa" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#999" stop-opacity=".2"/>
+    </linearGradient>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="17" height="17">
+      <circle cx="7" cy="8" r=".8" fill="#ddd" opacity=".1"/>
+    </pattern>
+    <clipPath id="frame"><rect width="100%" height="72" rx="14"/></clipPath>
+    <g id="wave-lines" fill="none" stroke="url(#silk)" stroke-width=".92">
+        <path d="M-400 30C-306 24-250 -10-181 46.8S-71 18 23 -18"/>
+        <path d="M-400 32C-306 30-250 -7-181 44.8S-71 24 23 -13"/>
+        <path d="M-400 34C-306 36-250 -4-181 42.8S-71 30 23 -8"/>
+        <path d="M-400 36C-306 42-250 -1-181 40.8S-71 36 23 -3"/>
+        <path d="M-400 38C-306 48-250 2-181 38.8S-71 42 23 2"/>
+        <path d="M-400 40C-306 54-250 5-181 36.8S-71 48 23 7"/>
+        <path d="M-400 42C-306 60-250 8-181 34.8S-71 54 23 12"/>
+        <path d="M-400 44C-306 66-250 11-181 32.8S-71 60 23 17"/>
+        <path d="M-400 46C-306 72-250 14-181 30.799999999999997S-71 66 23 22"/>
+        <path d="M-400 48C-306 78-250 17-181 28.799999999999997S-71 72 23 27"/>
+        <path d="M-400 50C-306 84-250 20-181 26.799999999999997S-71 78 23 32"/>
+        <path d="M-400 52C-306 90-250 23-181 24.799999999999997S-71 84 23 37"/>
+        <path d="M-400 54C-306 96-250 26-181 22.799999999999997S-71 90 23 42"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="100%" height="72" rx="14" fill="url(#panel)"/>
+    <rect width="100%" height="72" rx="14" fill="url(#grid)"/>
+    <g class="waves">
+      <g class="flow">
+        <use href="#wave-lines" x="100%" class="light"/>
+      </g>
+    </g>
+    <rect width="100%" height="72" rx="14" stroke="url(#rim)" stroke-width="2" fill="none"/>
+    <svg width="100%" height="72" viewBox="0 0 460 72" preserveAspectRatio="xMinYMid meet">
+      <g transform="translate(16 14)">
+        <rect y="2" width="44" height="44" rx="12" fill="#000" opacity=".55"/>
+        <rect x=".5" y=".5" width="43" height="43" rx="11.5" stroke="#fff" stroke-opacity=".5" fill="url(#silver)"/>
+        <g transform="translate(9 9)" fill="none" stroke="#111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <g class="tiles">
+            <rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.7"/>
+            <rect x="15" y="3.5" width="7.5" height="7.5" rx="1.7" fill="#121212"/>
+            <rect x="15" y="15" width="7.5" height="7.5" rx="1.7"/>
+            <rect x="3.5" y="15" width="7.5" height="7.5" rx="1.7"/>
+          </g>
+        </g>
+      </g>
+      <!-- Unbounded 645. See chameleon/ui/fonts/Unbounded-OFL.txt. -->
+      <path transform="translate(78 44.2) scale(.1)" fill="url(#silver)" fill-rule="nonzero" d="
+        M143 -92 147 -101Q169 -101 183 -95Q197 -88 204 -78Q211 -67 211 -53Q211 -37 204 -26Q197 -14 183 -7Q169 0 149 0H12L27 -96L12 -188H144Q170 -188 184 -175Q199 -163 199 -142Q199 -130 193 -119Q188 -109 176 -101Q164 -94 143 -92ZM61 -12 42 -35H136Q148 -35 155 -41Q161 -46 161 -57Q161 -67 154 -73Q147 -79 133 -79H55V-113H126Q136 -113 142 -119Q149 -125 149 -134Q149 -142 143 -147Q138 -153 127 -153H42L61 -176L74 -96Z
+        M317 4Q290 4 270 -5Q249 -15 238 -32Q226 -49 226 -71Q226 -94 238 -111Q249 -128 270 -137Q290 -147 317 -147Q344 -147 365 -137Q385 -128 397 -111Q408 -94 408 -71Q408 -49 397 -32Q385 -15 365 -5Q344 4 317 4ZM317 -32Q330 -32 340 -37Q349 -42 354 -50Q359 -59 359 -71Q359 -84 354 -92Q349 -101 340 -106Q330 -110 317 -110Q304 -110 295 -106Q285 -101 280 -92Q275 -84 275 -71Q275 -59 280 -50Q285 -42 295 -37Q304 -32 317 -32Z
+        M503 4Q478 4 460 -2Q442 -9 431 -20Q421 -32 420 -48H467Q468 -39 478 -34Q487 -29 503 -29Q518 -29 527 -33Q535 -37 535 -45Q535 -52 528 -55Q520 -58 505 -58H479V-85H504Q518 -85 525 -89Q531 -93 531 -99Q531 -106 524 -110Q516 -114 503 -114Q488 -114 480 -109Q471 -104 469 -96H423Q424 -110 434 -121Q443 -133 461 -140Q479 -147 505 -147Q528 -147 545 -141Q561 -136 571 -127Q580 -117 580 -105Q580 -96 574 -88Q569 -80 556 -75Q542 -70 520 -70V-75Q551 -76 568 -68Q584 -59 584 -42Q584 -29 574 -18Q565 -8 547 -2Q529 4 503 4Z
+        M606 0V-143H679L725 -26H711L757 -143H830V0H784V-125H792L740 0H695L643 -124L651 -124V0Z
+        M942 4Q915 4 894 -5Q874 -15 862 -32Q851 -49 851 -71Q851 -94 862 -111Q874 -128 894 -137Q915 -147 942 -147Q969 -147 989 -137Q1010 -128 1021 -111Q1033 -94 1033 -71Q1033 -49 1021 -32Q1010 -15 989 -5Q969 4 942 4ZM942 -32Q955 -32 964 -37Q973 -42 978 -50Q983 -59 983 -71Q983 -84 978 -92Q973 -101 964 -106Q955 -110 942 -110Q929 -110 919 -106Q910 -101 905 -92Q900 -84 900 -71Q900 -59 905 -50Q910 -42 919 -37Q929 -32 942 -32Z
+        M1039 0 1098 -96 1134 -70 1094 0ZM1274 0 1234 -70 1270 -96 1330 0ZM1208 -40 1195 -45 1271 -143H1326L1203 0H1166L1043 -143H1097L1174 -45L1160 -40V-143H1208Z
+        M1343 -143H1391V0H1343ZM1461 -143H1510V0H1461ZM1370 -91H1480V-55H1370Z
+        M1622 4Q1595 4 1574 -5Q1554 -15 1542 -32Q1531 -49 1531 -71Q1531 -94 1542 -111Q1554 -128 1574 -137Q1595 -147 1622 -147Q1649 -147 1669 -137Q1690 -128 1701 -111Q1713 -94 1713 -71Q1713 -49 1701 -32Q1690 -15 1669 -5Q1649 4 1622 4ZM1622 -32Q1635 -32 1644 -37Q1654 -42 1659 -50Q1664 -59 1664 -71Q1664 -84 1659 -92Q1654 -101 1644 -106Q1635 -110 1622 -110Q1609 -110 1600 -106Q1590 -101 1585 -92Q1580 -84 1580 -71Q1580 -59 1585 -50Q1590 -42 1600 -37Q1609 -32 1622 -32Z
+        M1902 -60Q1900 -41 1888 -26Q1876 -12 1858 -4Q1839 4 1815 4Q1789 4 1769 -5Q1750 -15 1738 -32Q1727 -49 1727 -71Q1727 -94 1738 -111Q1750 -128 1769 -137Q1789 -147 1815 -147Q1839 -147 1858 -139Q1876 -131 1888 -116Q1900 -102 1902 -83H1854Q1851 -96 1841 -103Q1830 -110 1815 -110Q1804 -110 1795 -106Q1786 -101 1781 -93Q1776 -84 1776 -71Q1776 -59 1781 -50Q1786 -41 1795 -37Q1804 -32 1815 -32Q1830 -32 1841 -40Q1851 -47 1854 -60Z
+        M1966 -126H2015V0H1966ZM1911 -143H2070V-106H1911Z
+        M2087 0V-143H2135V-26L2124 -29L2202 -143H2264V0H2216V-119L2227 -116L2147 0Z"/>
+    </svg>
+  </g>
+</svg>
