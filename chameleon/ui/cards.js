@@ -29,10 +29,106 @@ function card(it,ctx,i){
 }
 /* fills a grid in small frames so a 600-card tab never blocks the UI */
 function settle(el){if(el.dataset.painted)el.classList.add('settled');else{el.dataset.painted='1';setTimeout(()=>el.classList.add('settled'),1200)}}
-let nextBatch=null;
-function cancelBatch(){nextBatch?.disconnect();nextBatch=null}
+let nextBatch=null,screenGrid=null;
+function cancelBatch(){
+  nextBatch?.disconnect();nextBatch=null;
+  screenGrid?.stop();screenGrid=null;
+}
+// Loading screens have a uniform image ratio and at most two lines of text.
+// Keep the full scrollbar, with a few rows of overscan for scrolling and Tab.
+function windowScreens(grid,items,ctx){
+  const page=grid.closest('.page'),mounted=new Map();
+  let frame=0,cols=0,layout='',offsets=[];
+  grid.classList.add('screens');
+  function insert(i,before){
+    const template=document.createElement('template');
+    template.innerHTML=card(items[i],ctx,i);
+    const node=template.content.firstElementChild;
+    grid.insertBefore(node,before);
+    mounted.set(i,node);
+    return node;
+  }
+  function paint(){
+    frame=0;
+    if(!grid.isConnected||!grid.clientWidth)return;
+    // A resize can arrive before setDens applies its CSS class on the next frame.
+    const key=grid.clientWidth+':'+[...grid.classList].find(c=>c.startsWith('d-'));
+    if(layout!==key){
+      layout=key;
+      // Measure one regular card and the uncommon rows that have style chips.
+      // An isolated grid prevents stale column positions from affecting a resize.
+      const probe=grid.cloneNode(false);
+      probe.removeAttribute('id');
+      probe.style.cssText='position:absolute;visibility:hidden;width:'+grid.clientWidth+'px';
+      const samples=[items.findIndex(x=>!(x.styles?.length>1))];
+      items.forEach((x,i)=>{if(x.styles?.length>1)samples.push(i)});
+      probe.innerHTML=samples.map(i=>card(items[i],ctx,i)).join('');
+      for(const node of probe.children)node.style.gridColumn='1';
+      page.append(probe);
+      const style=getComputedStyle(probe);
+      cols=style.gridTemplateColumns.split(' ').length;
+      const gap=parseFloat(style.rowGap);
+      const heights=Array(Math.ceil(items.length/cols)).fill(probe.firstElementChild.offsetHeight);
+      samples.forEach((i,j)=>{
+        const row=Math.floor(i/cols);
+        heights[row]=Math.max(heights[row],probe.children[j].offsetHeight);
+      });
+      probe.remove();
+      let top=0;
+      offsets=heights.map(h=>{const y=top;top+=h+gap;return y});
+      grid.style.gridTemplateRows=heights.join('px ')+'px';
+    }
+    const y=page.scrollTop-grid.offsetTop;
+    let first=0,last=offsets.length;
+    while(first+1<last&&offsets[first+1]<y)first++;
+    while(last>first+1&&offsets[last-1]>y+page.clientHeight)last--;
+    const start=Math.max(0,first-3)*cols;
+    const end=Math.min(items.length,(last+3)*cols);
+    let before=null;
+    for(const [i,node] of mounted){
+      if(i>=start&&i<end)continue;
+      if(node.contains(document.activeElement)){
+        if(i>=end)before=node;
+        node.style.gridRowStart=1+Math.floor(i/cols);
+        node.style.gridColumnStart=1+i%cols;
+      }else{
+        releaseGrid(node);node.remove();mounted.delete(i);
+      }
+    }
+    for(let i=end-1;i>=start;i--){
+      const node=mounted.get(i)||insert(i,before);
+      node.style.gridRowStart=1+Math.floor(i/cols);
+      node.style.gridColumnStart=1+i%cols;
+      before=node;
+    }
+    lazy(grid,true);
+  }
+  function schedule(){if(!frame)frame=raf(paint)}
+  const observer=new ResizeObserver(schedule);
+  observer.observe(page);observer.observe(grid);
+  page.addEventListener('scroll',schedule,{passive:true});
+  screenGrid={schedule,stop(){
+    observer.disconnect();page.removeEventListener('scroll',schedule);
+    if(frame)cancelAnimationFrame(frame);
+  }};
+  if(grid.clientWidth){
+    paint();
+  }else{
+    // Navigation reveals a hidden page only after rendering. Supply the first
+    // batch immediately, then reuse its nodes when ResizeObserver has a width.
+    const batch=document.createElement('template');
+    batch.innerHTML=items.slice(0,36).map((item,i)=>card(item,ctx,i)).join('');
+    Array.from(batch.content.children).forEach((node,i)=>mounted.set(i,node));
+    lazy(batch.content,true);
+    grid.append(batch.content);
+  }
+}
 function fillGrid(el,items,ctx){
   settle(el);
+  if(ctx==='cat:loadings'&&items.length>=240&&items.filter(x=>x.styles?.length>1).length<40){
+    windowScreens(el,items,ctx);
+    return;
+  }
   const tok=S.rt;let i=0;const CH=36;
   (function step(){
     if(tok!==S.rt||!el.isConnected)return;
@@ -43,7 +139,7 @@ function fillGrid(el,items,ctx){
     }
     const batch=document.createElement('template');
     batch.innerHTML=h;
-    lazy(batch.content);
+    lazy(batch.content,items.length>=240);
     el.append(batch.content);
     if(i>=items.length)return;
     if(items.length<240||i<72){raf(step);return}
@@ -78,7 +174,7 @@ function setDens(d){
   for(const x of document.querySelectorAll('.page.on .densSeg .s')){
     x.classList.toggle('on',x.dataset.v===d);x.setAttribute('aria-pressed',String(x.dataset.v===d));
   }
-  raf(()=>document.querySelectorAll('.page.on .igrid').forEach(g=>{g.classList.remove('d-s','d-m','d-l');g.classList.add('d-'+d)}));
+  raf(()=>document.querySelectorAll('.page.on .igrid').forEach(g=>{g.classList.remove('d-s','d-m','d-l');g.classList.add('d-'+d);screenGrid?.schedule()}));
   cham.set_option('ui_density',d);
 }
 function pick(name,ctx){
