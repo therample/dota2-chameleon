@@ -79,7 +79,7 @@ def _rgb565(v: int) -> Tuple[int, int, int]:
 
 def _bc1_colors(c0: int, c1: int, allow_alpha: bool):
     a, b = _rgb565(c0), _rgb565(c1)
-    cols = [a + (255,), b + (255,)]
+    cols: list[tuple[int, ...]] = [a + (255,), b + (255,)]
     if c0 > c1 or not allow_alpha:
         cols.append(tuple((2 * x + y) // 3 for x, y in zip(a, b)) + (255,))
         cols.append(tuple((x + 2 * y) // 3 for x, y in zip(a, b)) + (255,))
@@ -89,7 +89,19 @@ def _bc1_colors(c0: int, c1: int, allow_alpha: bool):
     return cols
 
 
+def _bcn(data: bytes, w: int, h: int, codec: int) -> Optional[bytes]:
+    """Use Pillow's native block decoder when installed. Keep the portable path below."""
+    try:
+        from PIL import Image
+        return Image.frombytes("RGBA", (w, h), data, "bcn", codec).tobytes()
+    except (ImportError, ValueError, OSError):
+        return None
+
+
 def decode_bc1(data: bytes, w: int, h: int) -> bytes:
+    fast = _bcn(data, w, h, 1)
+    if fast is not None:
+        return fast
     px = bytearray(w * h * 4)
     bw, bh = (w + 3) // 4, (h + 3) // 4
     pos = 0
@@ -106,6 +118,9 @@ def decode_bc1(data: bytes, w: int, h: int) -> bytes:
 
 
 def decode_bc3(data: bytes, w: int, h: int) -> bytes:
+    fast = _bcn(data, w, h, 3)
+    if fast is not None:
+        return fast
     px = bytearray(w * h * 4)
     bw, bh = (w + 3) // 4, (h + 3) // 4
     pos = 0
@@ -149,14 +164,14 @@ class VTex:
             raise ValueError("too small")
         _size, _hv, _ver, block_off, block_cnt = struct.unpack_from("<IHHII", data, 0)
         pos = 8 + block_off
-        self.data_off = self.data_size = None
+        self.data_off = self.data_size = 0
         for _ in range(block_cnt):
             typ = data[pos:pos + 4]
             off, size = struct.unpack_from("<II", data, pos + 4)
             if typ == b"DATA":
                 self.data_off, self.data_size = pos + 4 + off, size
             pos += 12
-        if self.data_off is None:
+        if not self.data_off:
             raise ValueError("no DATA block")
         d = self.data_off
         self.version, self.flags = struct.unpack_from("<HH", data, d)
@@ -294,6 +309,30 @@ def _ycocg(rgba: bytearray):
     a YCoCg texture decodes into olive/yellow garbage; with the channels read in the wrong
     order it comes out washed-out grey - which is exactly what the catalog's icons looked like.
     """
+    if len(rgba) >= 4 * 256 * 256:
+        try:
+            import numpy as np
+        except ImportError:
+            pass
+        else:
+            # Keep the scalar arithmetic and rounding order. Bound temporary
+            # arrays even for a full loading screen and write back in place.
+            pixels = np.frombuffer(rgba, dtype=np.uint8).reshape(-1, 4)
+            for start in range(0, len(pixels), 65536):
+                block = pixels[start:start + 65536]
+                scale = (block[:, 2] >> 3) + 1
+                co = (block[:, 0] - 128.0) / scale
+                cg = (block[:, 1] - 128.0) / scale
+                y = block[:, 3]
+                block[:, 0] = np.clip(y + co - cg + .5, 0, 255)
+                block[:, 1] = np.clip(y + cg + .5, 0, 255)
+                block[:, 2] = np.clip(y - co - cg + .5, 0, 255)
+                block[:, 3] = 255
+            return
+    _ycocg_scalar(rgba)
+
+
+def _ycocg_scalar(rgba: bytearray):
     for i in range(0, len(rgba), 4):
         r, g, b, a = rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]
         scale = ((b >> 3) + 1)

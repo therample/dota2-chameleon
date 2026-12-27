@@ -251,8 +251,8 @@ def model_modifiers(data: bytes) -> Set[str]:
             if acts is None or acts.kind != "array":
                 continue
             for a in acts.items:
-                nm = a.get("m_name")
-                nm = nm.s if nm is not None and nm.kind == "string" else ""
+                name_node = a.get("m_name")
+                nm = name_node.s if name_node is not None and name_node.kind == "string" else ""
                 if nm and not nm.startswith("ACT_"):
                     out.add(nm)
     return out

@@ -1,0 +1,380 @@
+"""Offline tests. Set CHAMELEON_TEST_DOTA to the installation root for the VPK tests."""
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+# All runtime files (even the log and cached game extracts) stay outside the user's profile.
+_sandbox = tempfile.TemporaryDirectory()
+os.environ["CHAMELEON_HOME"] = _sandbox.name
+
+from chameleon import soundevents as sound
+from chameleon.applier import SkinApplier
+from chameleon.database import SkinDatabase
+from chameleon.iconsrc import IconSource, candidates_from_inventory_path, choose_icon_path, attribute_icons, missing_item_art
+from chameleon.preview import compiled
+from chameleon.kv3bin import Node, kv3_read, resource_data
+from chameleon.slots import DynamicSlotResolver
+from chameleon.vpk_io import VPKReader, VPKBuilder
+
+
+def tearDownModule():
+    # On Windows an open FileHandler prevents removal of the temporary directory.
+    logger = logging.getLogger()
+    for handler in logger.handlers[:]:
+        if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).parent == Path(_sandbox.name):
+            logger.removeHandler(handler)
+            handler.close()
+    _sandbox.cleanup()
+
+
+class CatalogTests(unittest.TestCase):
+    def test_large_texture_matches_scalar_across_blocks_and_without_numpy(self):
+        from random import Random
+        from chameleon.vtex import _ycocg, _ycocg_scalar
+        data = bytearray(Random(7).randbytes(4 * (65536 + 123)))
+        expected = data.copy()
+        _ycocg_scalar(expected)
+        for unavailable in (False, True):
+            with self.subTest(unavailable=unavailable):
+                actual = data.copy()
+                if unavailable:
+                    with patch.dict("sys.modules", {"numpy": None}):
+                        _ycocg(actual)
+                else:
+                    _ycocg(actual)
+                self.assertEqual(expected, actual)
+
+    def test_titles_are_per_hero_and_do_not_change_model_targets(self):
+        resolver = DynamicSlotResolver()
+        resolver.read_slot_text({"a": {"ItemSlots": {"1": {
+            "SlotName": "Back", "SlotText": "#LoadoutSlot_Quiver"}}}})
+        resolver.labels["ru"] = {"loadoutslot_quiver": "Колчан", "loadoutslot_back": "Спина"}
+        resolver.build_from_items_game({"items": {"71": {
+            "prefab": "default_item", "item_slot": "back", "used_by_heroes": {"a": "1"}}}})
+        self.assertEqual(resolver.title("a", "back", "ru"), "Колчан")
+        self.assertEqual(resolver.title("b", "back", "ru"), "Спина")
+        self.assertEqual(resolver.resolve_slot("a", " Back "), "back")
+        self.assertEqual(resolver.targets_for("a", "Back"), (["71"], "back"))
+
+    def test_persona_and_numbered_effects_never_fall_into_each_other(self):
+        resolver = DynamicSlotResolver()
+        resolver.hero_slots["a"] = {"arms_persona_1": ["11"], "ability_effects_2": ["12"]}
+        for missing in ("head_persona_1", "arms", "ability_effects_1"):
+            self.assertEqual(resolver.targets_for("a", missing), ([], missing))
+
+    def test_greevil_effect_gets_no_substitute_image(self):
+        raw = {"courier_wearable": {"slot": "effect", "courier": "greevil"},
+               "particle_folder": "particles/econ/courier/courier_greevil_naked"}
+        self.assertEqual(choose_icon_path(raw, "auto"), "")
+        raw["image_inventory"] = "econ/own"
+        self.assertEqual(choose_icon_path(raw, "auto"), "econ/own")
+        compiled = "panorama/images/econ/own_png.vtex_c"
+        self.assertEqual(candidates_from_inventory_path(compiled)[0], compiled)
+
+    def test_missing_image_diagnostics(self):
+        result = IconSource([]).explain("econ/items/missing")
+        self.assertFalse(result["decodes"])
+        self.assertFalse(result["exist"])
+
+    def test_interface_includes_both_fonts_offline(self):
+        from chameleon.chromium import interface_html
+        from urllib.parse import quote
+        html = interface_html()
+        self.assertEqual(html.count("data:font/woff2;base64,d09GMg"), 2)
+        self.assertNotIn("fonts.googleapis.com", html)
+        # setHtml sends a percent-encoded data URL to Qt WebEngine.
+        self.assertLess(len(quote(html, safe="")), 2 * 1024 * 1024 - 64)
+
+    def test_render_mode_is_opt_in_and_idempotent(self):
+        from chameleon.chromium import configure
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "CHAMELEON_HOME": folder, "QTWEBENGINE_CHROMIUM_FLAGS": "--disable-features=OtherFeature"
+        }):
+            configure()
+            self.assertNotIn("--disable-gpu", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
+            (Path(folder) / "config.json").write_text('{"software_rendering":true}', encoding="utf-8")
+            configure()
+            configure()
+            flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
+            self.assertEqual(flags.count("--disable-gpu"), 1)
+            self.assertIn("OtherFeature", flags)
+            self.assertEqual(flags.count("CalculateNativeWinOcclusion"), 1)
+
+
+class VoiceTests(unittest.TestCase):
+    def test_compiled_path_is_not_suffixed_twice(self):
+        self.assertEqual(compiled("SOUNDS/VO/test.vsnd_c"), ["sounds/vo/test.vsnd_c", "sounds/vo/test.vsnd"])
+
+    def test_extra_recordings_keep_their_context(self):
+        ev = Node("object", 9)
+        ev.set("vsnd_files", sound._string_node("sounds/vo/pack/dire_top_01.vsnd"))
+        ev.set("vsnd_duration", Node("number"))
+        paths = ["sounds/vo/pack/" + x + ".vsnd" for x in
+                 ("dire_top_01", "dire_top_01_02", "dire_bot_01", "radiant_top_01")]
+        self.assertEqual(sound._extra_takes([("test", ev)], paths), 1)
+        self.assertEqual(sound._vsnd_files(ev), paths[:2])
+        self.assertIsNone(ev.get("vsnd_duration"))
+
+    def test_streamed_archive_round_trip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pak01_dir.vpk"
+            builder = VPKBuilder()
+            builder.add_data(b"first", "a/test.txt")
+            builder.add_data(b"two", "z/test.vrr_c", preload=b"prefix")
+            builder.add_data(b"replacement", "a/test.txt")
+            builder.build_standalone(path)
+            data = path.read_bytes()
+            self.assertEqual(hashlib.md5(data[:-16]).digest(), data[-16:])
+            reader = VPKReader(path)
+            self.assertEqual(reader.extract_to_bytes("a/test.txt"), b"replacement")
+            self.assertEqual(reader.extract_to_bytes("z/test.vrr_c"), b"prefixtwo")
+
+    def test_failed_build_preserves_existing_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            applier = SkinApplier(root, SkinDatabase(root))
+            applier.mod_dir.mkdir(parents=True)
+            applier.pak_path.write_bytes(b"previous")
+            with patch.object(applier, "_load_items_game", return_value=None):
+                self.assertFalse(applier.commit())
+            self.assertEqual(applier.pak_path.read_bytes(), b"previous")
+
+
+@unittest.skipUnless(os.environ.get("CHAMELEON_TEST_DOTA"), "no local game requested")
+class InstalledGameTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.db = SkinDatabase(Path(os.environ["CHAMELEON_TEST_DOTA"]))
+        if not cls.db.initialize():
+            raise RuntimeError("could not load test game")
+
+    def test_real_icon_sources_and_slots(self):
+        from chameleon.bridge import ChameleonBridge
+        bridge = ChameleonBridge()
+        bridge.database = self.db
+        src = IconSource(self.db.vpk_readers)
+        icons = attribute_icons(self.db.vpk_readers)
+        self.assertEqual(set(icons), {"str", "agi", "int", "uni"})
+        self.assertEqual(len(set(icons.values())), 4)
+        effects = json.loads(bridge.get_category_items("courier_effects"))
+        self.assertGreaterEqual(len(effects), 28)
+        self.assertTrue(all(i["presentation"] == "courier_effects" for i in effects))
+        for name in ("Dark Carnival Ward", "Blade of Cruel Reprisal", "Pudgette - Arms"):
+            item = self.db.items[name]
+            if missing_item_art(item.icon_path, self.db.vpk_readers):
+                self.assertEqual(bridge._item_presentation(item), "text")
+                self.assertFalse(src.explain(item.icon_path)["decodes"])
+        for hero in self.db.heroes:
+            groups = self.db.get_hero_catalog(hero, "ru")["slots"]
+            keys = [g["slot"].lower() for g in groups]
+            self.assertEqual(len(keys), len(set(keys)), hero)
+        self.assertEqual(self.db.slot_resolver.title("npc_dota_hero_tiny", "armor"), "Body")
+
+    def test_discovered_teleports_are_unique_complete_and_exclusive(self):
+        db = self.db
+        teams = db.categories["team_teleports"]
+        self.assertGreaterEqual(len(teams), 28)
+        pairs = set()
+        for item in teams.values():
+            mods = db._team_teleport(item.raw_item_data)
+            self.assertEqual(len(mods), 2)
+            pair = tuple(sorted(x["modifier"] for x in mods.values()))
+            self.assertIn("/teleport_end_", pair[0])
+            self.assertIn("/teleport_start_", pair[1])
+            self.assertNotIn(pair, pairs)
+            pairs.add(pair)
+        self.assertFalse(db._team_teleport(db.items["The International 2018 Effects"].raw_item_data))
+        applier = SkinApplier(Path(_sandbox.name), db)
+        self.assertTrue(applier.apply_category("teleport_effects", next(iter(db.categories["teleport_effects"]))))
+        self.assertTrue(applier.apply_category("team_teleports", next(iter(teams))))
+        self.assertEqual(len(applier.active_overrides), 1)
+        for effect in ("Ghostly Courier Effect", "Exort Air"):
+            self.assertTrue(applier.apply_category("courier_effects", effect))
+        self.assertEqual(len(applier.active_overrides), 2)
+
+    def test_preview_rotates_within_each_voice_pack(self):
+        from chameleon.bridge import ChameleonBridge
+        bridge = ChameleonBridge()
+        bridge.database = self.db
+        bridge.applier = SkinApplier(Path(_sandbox.name), self.db)
+        clips = set()
+        for category in ("announcers", "mega_kills"):
+            name = next(n for n in self.db.categories[category] if "rick and morty" in n.lower())
+            previews = [json.loads(bridge.get_preview(name)) for _ in range(3)]
+            self.assertEqual([x["position"] for x in previews], [1, 2, 3])
+            self.assertGreaterEqual(previews[0]["total"], 605 if category == "announcers" else 98)
+            sample = {x["b64"] for x in previews}
+            self.assertNotIn("", sample)
+            self.assertEqual(len(sample), 3)
+            self.assertFalse(clips.intersection(sample))
+            clips.update(sample)
+
+    def _build_archive(self, picks):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        applier = SkinApplier(Path(folder.name), self.db, {"patch_signatures": False})
+        for category, name in picks.items():
+            self.assertTrue(applier.apply_category(category, name), name)
+        with (patch.object(applier.gameinfo, "inject_vpk", return_value=True),
+              patch.object(applier, "write_autoexec"),
+              patch.object(applier.cursors, "restore", return_value=0)):
+            self.assertTrue(applier.commit())
+        return VPKReader(applier.pak_path)
+
+    def test_ti6_teleport_packs_different_start_and_end(self):
+        archive = self._build_archive({"team_teleports": "In-Game Effects Ti6 Radiant"})
+        for phase in ("start", "end"):
+            target = f"particles/items2_fx/teleport_{phase}.vpcf_c"
+            source = f"particles/events/ti6_teams/teleport_{phase}_ti6_lvl3_radiant.vpcf_c"
+            original = next(r for r in self.db.vpk_readers if source in r.files)
+            self.assertTrue(archive.extract_to_bytes(target), target)
+            self.assertEqual(archive.extract_to_bytes(target), original.extract_to_bytes(source))
+
+    def test_one_speaker_per_channel_in_actual_archive(self):
+        archive = self._build_archive({
+            category: next(n for n in self.db.categories[category] if "rick and morty" in n.lower())
+            for category in ("announcers", "mega_kills")
+        })
+        self.assertNotIn("scripts/items/items_game.txt", archive.files)
+        channels = set()
+        for bank in (sound.STOCK_ANNOUNCER, sound.STOCK_KILLING_SPREE):
+            events = sound._events(kv3_read(resource_data(archive.extract_to_bytes(bank))))
+            paths = {f for _, event in events for f in sound._vsnd_files(event)}
+            self.assertFalse(paths & channels)
+            channels.update(paths)
+            rules = kv3_read(resource_data(archive.extract_to_bytes(sound.rules_path(bank))))
+            identities = {sound._text(req, "m_name") for req in sound._values(rules.root, "m_Requirements")
+                          if sound._text(req, "m_matchKey") in ("classname", "announcer_voice")}
+            for group in sound._values(rules.root, "m_ResponseGroups"):
+                tests = sound._values(group.get("m_pEmbeddedRule"), "m_Requirements")
+                self.assertEqual(sum(test.s.lower() in identities for test in tests), 1)
+
+    def test_direct_voice_aliases_without_rules(self):
+        index = sound.SoundEventIndex(self.db.vpk_readers)
+        for stock in (sound.STOCK_ANNOUNCER, sound.STOCK_KILLING_SPREE):
+            pack = stock.replace("_vo_announcer", "_vo_announcer_dlc_rick_and_morty")
+            data, stats = sound.build_pack_script(index.script(stock), index.script(pack), pack, stock)
+            if stock == sound.STOCK_KILLING_SPREE:
+                self.assertEqual(stats["kept"], stats["stock"])
+            else:
+                events = dict(sound._events(kv3_read(resource_data(data))))
+                for team, word in (("dire", "dire"), ("rad", "radiant")):
+                    files = sound._vsnd_files(events["announcer_announcer_team_complete_" + team])
+                    self.assertTrue(files)
+                    self.assertTrue(all("/" + word + "_team_complete_" in f for f in files))
+
+    def test_all_voice_rules_resolve_to_their_own_sound_bank(self):
+        applier = SkinApplier(Path(_sandbox.name), self.db)
+        for category, stock in (("announcers", sound.STOCK_ANNOUNCER),
+                                ("mega_kills", sound.STOCK_KILLING_SPREE)):
+            for item in self.db.categories[category].values():
+                with self.subTest(item=item.name):
+                    applier._generated_sounds.clear()
+                    self.assertGreater(applier._sound_cursor_swaps(category, item.raw_item_data, []), 0)
+                    output = applier._generated_sounds
+                    events = sound._events(kv3_read(resource_data(output[stock])))
+                    rules = kv3_read(resource_data(output[sound.rules_path(stock)]))
+                    routes = sound._routes(rules, sound._stem(stock))
+                    refs = {event for group in routes.values() for event in group}
+                    self.assertFalse(refs - {name.lower() for name, _ in events})
+                    if "rick and morty" in item.name.lower():
+                        files = {f.lower() for _, ev in events for f in sound._vsnd_files(ev)}
+                        src = applier._voice_stats[category]["script"]
+                        self.assertEqual(files, set(applier._sound_index().recordings(sound._stem(src))))
+                        self.assertGreaterEqual(len(refs), 578 if category == "announcers" else 98)
+                        if category == "announcers":
+                            horn = sound._stem(src) + "_game_started_01"
+                            self.assertEqual([k for k, v in routes.items() if horn in v],
+                                             [frozenset({"custom", "isgamestart"})])
+                            bank = dict(events)
+                            for number, lane, count in (("01", "top", 3), ("02", "mid", 3), ("03", "bot", 4)):
+                                takes = sound._vsnd_files(bank["announcer_announcer_missing_lane_" + number])
+                                self.assertEqual(len(takes), count)
+                                self.assertTrue(all(f"/{lane}_is_missing_" in path for path in takes))
+
+    @unittest.skipUnless(os.environ.get("CHAMELEON_TEST_UI") == "1", "Qt layout check disabled")
+    def test_windows_layout_and_navigation(self):
+        """Render the real UI with local assets and an isolated, read-only game connection."""
+        from time import monotonic
+        from chameleon import chromium
+        chromium.configure()
+        from PySide6.QtTest import QTest
+        from chameleon.qt import QApplication, QWebChannel, QWebEngineView, Qt, QUrl
+        from chameleon.bridge import ChameleonBridge
+        from chameleon.icons import IconManager
+
+        app = QApplication.instance() or QApplication(["chameleon-test"])
+        view = QWebEngineView()
+        view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        view.page().setAudioMuted(True)
+        bridge = ChameleonBridge()
+        bridge.config.update(language="ru", icon_source="game", icon_item_source="game",
+                             check_updates=False, discord_rpc=False, auto_reapply=False)
+        bridge.rpc.configure(False, "ru")
+        bridge.database = self.db
+        bridge.applier = SkinApplier(Path(_sandbox.name), self.db, bridge.config)
+        bridge._db_ready = True
+        channel = QWebChannel(view)
+        channel.registerObject("chameleon", bridge)
+        view.page().setWebChannel(channel)
+        IconManager.configure("game", True, "game")
+        bridge._connect_icons()
+        IconManager.set_vpk_readers(self.db.vpk_readers)
+
+        def wait_for(expression):
+            deadline = monotonic() + 8
+            while monotonic() < deadline:
+                reply = []
+                view.page().runJavaScript(f"Boolean({expression})", reply.append)
+                while not reply and monotonic() < deadline:
+                    QTest.qWait(15)
+                if reply and reply[0]:
+                    return
+                QTest.qWait(25)
+            self.fail(f"Timed out waiting for {expression}")
+
+        try:
+            view.setHtml(chromium.interface_html(), QUrl("qrc:///"))
+            view.show()
+            wait_for("document.querySelectorAll('.page.on .home-tools button').length === 3")
+            for family, selector in (("Manrope", ".home-copy button"), ("Unbounded", ".home-copy h1")):
+                wait_for(f"""[...document.fonts].some(f => f.family === '{family}' && f.status === 'loaded')
+                             && getComputedStyle(document.querySelector('{selector}')).fontFamily.startsWith('{family}')""")
+            for width, height in ((1200, 800), (1600, 970), (1000, 640)):
+                view.resize(width, height)
+                wait_for(f"innerWidth === {width} && innerHeight === {height}")
+                wait_for("""(() => {
+                    const h=document.querySelector('.hero-banner h1');
+                    const banner=h.closest('.hero-banner').getBoundingClientRect();
+                    const title=h.getBoundingClientRect();
+                    return title.width < banner.width*.44 && title.left > banner.left &&
+                           Math.abs(title.height - 2*parseFloat(getComputedStyle(h).lineHeight)) < 2;
+                })()""")
+                wait_for("""[...document.querySelectorAll('.home-tools button')].every((b, i, all) =>
+                    b.offsetTop === all[0].offsetTop && b.offsetHeight === all[0].offsetHeight &&
+                    Math.abs(b.offsetWidth - all[0].offsetWidth) <= 1)""")
+            view.page().runJavaScript("go('heroes')")
+            wait_for("""[...document.querySelectorAll('.page.on .hero-attrs img')]
+                        .filter(img => img.naturalWidth > 0).length === 4""")
+            for group, category in (("items", "courier_effects"), ("effects", "team_teleports")):
+                view.page().runJavaScript(f"S.grp='{group}'; S.cat='{category}'; go('extras')")
+                grid = ".team-grid" if group == "effects" else ".effect-grid:not(.team-grid)"
+                count = len(self.db.categories[category])
+                wait_for(f"document.querySelector('.page.on #cgrid{grid}')?.childElementCount === {count}")
+                wait_for("!document.querySelector('#cgrid img') && $('p-extras').scrollHeight <= $('p-extras').clientHeight")
+            view.page().runJavaScript("S.grp='interface'; S.cat='loadings'; go('extras')")
+            wait_for("document.querySelectorAll('#cgrid .card').length > 0")
+            wait_for("$('cgrid').childElementCount < S.catItems.length")
+            view.page().runJavaScript("go('extras'); go('heroes'); go('extras'); go('home')")
+            wait_for("document.querySelector('.page.on .home-tools') && document.querySelectorAll('.page.on').length === 1")
+        finally:
+            IconManager.stop_worker()
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+            QTest.qWait(50)

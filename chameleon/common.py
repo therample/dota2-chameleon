@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
 Chameleon — Dota 2 Skin Changer & Customizer
-Version 14.0 — modular rewrite.
 """
 
 import os, sys, json, re, struct, zlib, shutil, time, copy, random, math, threading, subprocess, ctypes, fnmatch, base64, webbrowser
@@ -13,6 +12,7 @@ from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 import logging
 
+requests: Any
 try:
     import requests
 except ImportError:  # only needed for CDN icon download
@@ -21,19 +21,17 @@ except ImportError:  # only needed for CDN icon download
 
 if sys.platform == "win32":
     import winreg, ctypes.wintypes
-import sys
-import io
-
-if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    # pythonw and windowed builds have no attached console.
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
 
 APP_NAME = "Chameleon"
-APP_VERSION = "16.1.0"
+APP_VERSION = "16.2.0"
 # The layout of chameleon_data.json / the rules that fill it. Bumped when the same app version
 # would otherwise keep serving items parsed by an older rule set (arcana flags, kinetic offering,
 # slot maps ...): a mismatch forces one clean re-parse on the next start.
-CACHE_FORMAT = "16.0.7-s4"
+CACHE_FORMAT = "16.2.0-catalog-7"
 
 CONFIG_DIR = Path(os.environ.get("CHAMELEON_HOME") or (Path.home() / ".chameleon"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -49,24 +47,64 @@ MOD_FOLDER_NAME = "chameleon_tool"
 for d in [CONFIG_DIR, PRESETS_DIR, BACKUP_DIR, CACHE_DIR, DATA_DIR, ICONS_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
+TELEPORT_CATEGORIES = ("teleport_effects", "team_teleports")
+
 DEFAULT_CONFIG = {
-    "dota_path": "", "steam_path": "", "language": "en",
+    "dota_path": "", "steam_path": "", "language": "en", "item_language": "english",
     "auto_restore_on_exit": True, "pack_resources": True, "pack_mode": "minimal",
-    "patch_hero_model": True, "patch_signatures": True, "stock_models": True,
+    "patch_hero_model": True, "patch_signatures": False, "stock_models": True,
     "particle_swap": "hero", "default_mode": "auto", "effect_mode": "slot",
     "icon_field": "inventory", "icon_source": "cdn", "show_rarity_colors": False,
     "bg_blur": 0, "bg_dim": 10, "check_updates": True, "apply_count": 0, "star_hidden": False, "icon_item_source": "game",  "ui_density": "m", "discord_rpc": True,
     "launch_parameters": "-novid", "launch_preset": "Default", "launch_presets": [], "favorites": [],
-    "auto_reapply": True,
+    "auto_reapply": True, "software_rendering": False, "teleport_tab": TELEPORT_CATEGORIES[0],
 }
 # keys that are written at run time and must survive a save
-RUNTIME_KEYS = {"applied_sig", "river_color", "background_path", "last_state"}
+RUNTIME_KEYS = {"applied_sig", "last_state"}
+CHOICES = {
+    "language": ("en", "ru"), "pack_mode": ("minimal", "full"),
+    "default_mode": ("auto", "create", "replace"), "effect_mode": ("slot", "hero", "both"),
+    "particle_swap": ("hero", "all", "off"), "icon_field": ("inventory", "auto", "preview"),
+    "icon_source": ("game", "auto", "cdn"), "icon_item_source": ("game", "auto", "web"),
+    "ui_density": ("s", "m", "l"), "teleport_tab": TELEPORT_CATEGORIES,
+}
+SWITCHES = {key for key, default in DEFAULT_CONFIG.items() if isinstance(default, bool)} - {"star_hidden"}
+
 
 
 def clean_config(cfg: dict) -> dict:
-    """Drop settings of removed features (fonts, HUD scale, item language ...) so old config files stay tidy."""
+    """Keep supported settings and upgrade older profiles without losing their last selection."""
     allowed = set(DEFAULT_CONFIG) | RUNTIME_KEYS
-    return {k: v for k, v in (cfg or {}).items() if k in allowed}
+    out = {k: v for k, v in cfg.items() if k in allowed} if isinstance(cfg, dict) else {}
+    for key, value in list(out.items()):
+        default = DEFAULT_CONFIG.get(key, {} if key == "last_state" else "")
+        if type(value) is not type(default) or (key in CHOICES and value not in CHOICES[key]):
+            del out[key]
+    for key, limit in (("bg_blur", 30), ("bg_dim", 90), ("apply_count", 2**31 - 1)):
+        if key in out:
+            out[key] = max(0, min(limit, out[key]))
+    if "launch_presets" in out:
+        out["launch_presets"] = [
+            {"name": p["name"], "params": p["params"]} for p in out["launch_presets"]
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+            and p["name"].strip() and isinstance(p.get("params"), str)
+        ]
+    if "favorites" in out:
+        out["favorites"] = list(dict.fromkeys(n for n in out["favorites"] if isinstance(n, str) and n))
+    if "item_language" in out and not re.fullmatch(r"[a-z_]{3,20}", str(out["item_language"])):
+        out.pop("item_language")
+    if out.get("teleport_tab") not in TELEPORT_CATEGORIES:
+        # Older profiles had no subtab. Prefer the one containing the last saved pick.
+        state = out.get("last_state")
+        picks = state.get("overrides") if isinstance(state, dict) else None
+        out["teleport_tab"] = TELEPORT_CATEGORIES[0]
+        if isinstance(picks, dict):
+            for key in reversed(picks):
+                parts = str(key).split("::")
+                if len(parts) >= 2 and parts[0] == "cat" and parts[1] in TELEPORT_CATEGORIES:
+                    out["teleport_tab"] = parts[1]
+                    break
+    return out
 
 RIVER_COLORS = {
     "default": "", "blue": "0.2 0.4 0.8", "red": "0.8 0.2 0.2", "green": "0.2 0.8 0.3",
@@ -79,6 +117,9 @@ RIVER_COLORS = {
 
 CDN_BASE = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/"
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", handlers=[logging.FileHandler(str(LOG_FILE)), logging.StreamHandler()])
+_handlers: list[logging.Handler] = [logging.FileHandler(str(LOG_FILE), encoding="utf-8")]
+if sys.stderr is not None:
+    _handlers.append(logging.StreamHandler())
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", handlers=_handlers)
 log = logging.getLogger(APP_NAME)
 

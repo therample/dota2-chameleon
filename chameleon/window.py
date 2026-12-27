@@ -1,4 +1,5 @@
 import ctypes
+import tempfile
 import os
 from ctypes import wintypes
 
@@ -38,10 +39,12 @@ class ChameleonWindow(QMainWindow):
         self.applier = None
         self.bridge = ChameleonBridge()
         self.bridge.set_window(self)
+        self.bridge.applyResult.connect(self._save_applied)
         self.bridge.config = self.config
         self.bridge.rpc.configure(self.config.get('discord_rpc', True), self.config.get('language', 'en'))
         IconManager._hub()
-        IconManager.configure(self.config.get('icon_source', 'auto'), True, self.config.get('icon_item_source', 'auto'))
+        IconManager.configure(self.config.get('icon_source', 'auto'), True, self.config.get('icon_item_source', 'auto'),
+                              self.config.get('icon_field', 'inventory'))
         self.bridge._connect_icons()
         self.setup_ui()
         # the native frame is applied in showEvent, on the first show only
@@ -62,12 +65,36 @@ class ChameleonWindow(QMainWindow):
                 pass
         return cfg
 
+    def _save_applied(self, ok):
+        if ok:
+            self.save_config()
+
     def _on_db_loaded(self, ok):
         if ok and self.database:
             IconManager.set_vpk_readers(self.database.vpk_readers)
+        elif not ok:
+            # The WebChannel can connect after this signal. Keep the error
+            # available to the first status poll and allow a new folder.
+            self.bridge._db_failed = True
+            self.database = None
 
     def save_config(self):
-        CONFIG_FILE.write_text(json.dumps(clean_config(self.config), indent=2), encoding="utf-8")
+        try:
+            content = json.dumps(clean_config(self.config), ensure_ascii=False, indent=2)
+            with tempfile.NamedTemporaryFile(dir=CONFIG_DIR, delete=False, suffix=".tmp") as f:
+                tmp = Path(f.name)
+                try:
+                    f.write(content.encode("utf-8"))
+                    f.close()
+                    os.replace(tmp, CONFIG_FILE)
+                finally:
+                    f.close()
+                    tmp.unlink(missing_ok=True)
+        except OSError as exc:
+            log.error("Saving settings failed: %s", exc)
+            self.status_signal.emit("Error: could not save settings")
+            return False
+        return True
 
     def setup_ui(self):
         central = QWidget()
@@ -83,7 +110,7 @@ class ChameleonWindow(QMainWindow):
         self.web_channel = QWebChannel()
         self.web_channel.registerObject("chameleon", self.bridge)
         self.web_view.page().setWebChannel(self.web_channel)
-        html = (Path(__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+        html = chromium.interface_html(font_cache=CACHE_DIR / "fonts")
         self.web_view.setHtml(html, QUrl("qrc:///"))
         layout.addWidget(self.web_view)
 
@@ -146,28 +173,24 @@ class ChameleonWindow(QMainWindow):
 
     def auto_detect_paths(self):
         steam_path = SteamDetector.detect_steam()
-        dota_path = SteamDetector.detect_dota(steam_path) if steam_path else None
-        if steam_path and dota_path:
+        if steam_path:
             self.config["steam_path"] = str(steam_path)
+        # Never silently install into a different library if a saved path is offline.
+        saved = self.config.get("dota_path")
+        dota_path = Path(saved) if saved else (SteamDetector.detect_dota(steam_path) if steam_path else None)
+        if dota_path and SteamDetector.is_dota(dota_path):
             self.config["dota_path"] = str(dota_path)
             self.save_config()
-            self.load_database()
-            return
-        # Steam not found (or Dota not where Steam says) must not stop the start when
-        # a Dota folder was already chosen by hand in Settings: that saved path is valid on its
-        # own, so the database loads from it.
-        if self.config.get("dota_path") and Path(self.config["dota_path"]).exists():
-            if steam_path:
-                self.config["steam_path"] = str(steam_path)
-                self.status_signal.emit("Dota 2 folder from Settings")
             self.load_database()
             return
         if steam_path:
             self.status_signal.emit("Dota 2 not found")
         else:
             self.status_signal.emit("Steam not found")
+        self.db_loaded_signal.emit(False)
 
     def load_database(self):
+        self.bridge._db_failed = False
         self.status_signal.emit("Loading database...")
 
         def load_thread():
@@ -183,6 +206,7 @@ class ChameleonWindow(QMainWindow):
                     self.bridge.config = self.config
                     self.bridge.mark_db_ready()
             except Exception as e:
+                success = False
                 log.error(f"Database load error: {e}")
                 self.status_signal.emit(f"Error: {e}")
             finally:
@@ -191,6 +215,10 @@ class ChameleonWindow(QMainWindow):
         threading.Thread(target=load_thread, daemon=True).start()
 
     def closeEvent(self, event):
+        if self.bridge.busy:
+            event.ignore()
+            self.status_signal.emit("Error: wait for the build to finish before closing")
+            return
         # hide FIRST: Restore (auto-restore is on by default) rewrites VPKs on the GUI
         # thread and takes seconds - a visibly frozen window on exit looks like a crash.
         try:
@@ -198,7 +226,10 @@ class ChameleonWindow(QMainWindow):
         except Exception:
             pass
         if self.config.get("auto_restore_on_exit", True) and self.applier:
-            self.applier.restore()
+            if not self.bridge.restore_all():
+                self.show()
+                event.ignore()
+                return
         IconManager.stop_worker()
         self.bridge.rpc.stop()
         self.save_config()
@@ -209,6 +240,10 @@ def main():
     sys.setswitchinterval(0.001)      # worker threads (icons, builds) share the GIL with the window thread: switch often, or the window stutters
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    icon = Path(__file__).resolve().parent.parent / "changer.ico"
+    if icon.is_file():
+        app.setWindowIcon(QIcon(str(icon)))
     app.setFont(QFont("Segoe UI", 10))
     window = ChameleonWindow()
     window.show()

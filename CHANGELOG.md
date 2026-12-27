@@ -1,5 +1,33 @@
 # Changelog
 
+## 16.2.0
+
+### Stability and packaging
+
+- Settings are validated and saved atomically. Manual game folders take priority. Item language can be selected independently. Manual launch parameters, presets and conflicting launch flags stay in sync.
+- A paused mod stays paused across restarts. Resuming restores a missing search path after a game update and leaves the archive paused if another manager owns the search paths.
+- Apply stages the archive and restores registration and autoexec changes on replacement failure. Restore keeps unrelated files and tracks loose cursor files created by Chameleon.
+- VPK reads validate directory bounds, preload bytes, external segments and per-entry CRC32. Full packing uses Source 2 external references when available and preserves explicit replacements. Fixed compact KV3 constant edits.
+- The item cache refreshes after cleanup. New profiles leave the legacy integrity-file option off. Existing settings are preserved.
+- The Windows x64 build includes version metadata, third-party notices and a consistent set of Lucide controls.
+
+### Catalog, sound and interface
+
+- The home banner combines three local Dota 2 loading screens with one catalog action. The showcase prioritizes different heroes and gives long names a second line.
+- Catalog groups, card sizes and settings can be changed with the keyboard. Switching languages preserves the selection badge.
+- Large YCoCg game textures use bounded NumPy batches when available, with the original decoder as a fallback.
+- Fixed flashes on primary and secondary controls. The audio and favorites buttons keep light icons on their dark backing.
+- Next line only appears for announcers and mega-kills with a valid recording position. Stopping music no longer opens voice controls.
+- Team and regular teleports share a catalog entry with separate tabs. Presets show up to five previews.
+- Old unavailable selections remain removable. Startup offers a folder picker if the database cannot load.
+- Bundled Manrope and Unbounded with the interface so Cyrillic and Latin text retain their fonts offline.
+- Hero pages use the hero's own localized slot labels, with separate groups for persona parts and numbered ability effects. The game still receives the original slot identifiers.
+- Choose courier effects with colour-coded text buttons. Dark Carnival Ward, Blade of Cruel Reprisal and Pudgette arms stay selectable without a substitute image when their artwork is missing.
+- The Effects tab now includes team teleports with matching start and end particles. Identical pairs appear once. Choosing a team teleport replaces the previous teleport selection.
+- Announcer and mega-kill packs include native events, response rules and matching extra takes. Each channel uses a single speaker. The preview has a recording counter and a next button. The build report distinguishes events from rules that can trigger them in a match.
+- Home shortcuts share a four-column grid. Hero attribute filters use Dota's own icons. Page transitions keep the current page visible while the next one loads. Settings include an optional software renderer for Windows graphics issues.
+- Large wallpaper thumbnails are generated off the UI thread. The icon cache respects the selected image field. VPK builds stream their contents and preserve the previous archive if a replacement fails.
+
 ## 16.1.0
 
 Four in-game fixes, a rebuilt page transition and a cleanup pass. No parser change: the database cache of 16.0.x keeps working.

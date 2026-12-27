@@ -15,7 +15,9 @@ Used by: the announcer / mega-kill event scripts, the menu background layouts (L
 prismatic-gem colour baking (particles + materials).
 """
 import struct
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+_zstd: Any
 
 try:
     import zstandard as _zstd
@@ -155,9 +157,12 @@ def resource_blocks(data: bytes) -> List[Tuple[str, int, int, int]]:
     """[(name, entry_at, data_at, size)] in table order."""
     if len(data) < 16:
         raise KV3Error("resource: file too short")
+    structured, version = struct.unpack_from("<IH", data)
+    if version != 12 or not 16 <= structured <= len(data):
+        raise KV3Error("resource: unsupported header or truncated structure")
     table = 8 + struct.unpack_from("<I", data, 8)[0]
     count = struct.unpack_from("<I", data, 12)[0]
-    if count < 1 or count > 256:
+    if count < 1 or count > 256 or table < 16 or table + count * 12 > structured:
         raise KV3Error("resource: unexpected block count")
     out = []
     for k in range(count):
@@ -167,7 +172,7 @@ def resource_blocks(data: bytes) -> List[Tuple[str, int, int, int]]:
         name = data[e:e + 4].decode("latin1")
         off, size = struct.unpack_from("<II", data, e + 4)
         at = e + 4 + off
-        if at + size > len(data):
+        if size and (at < table + count * 12 or at + size > structured):
             raise KV3Error("resource: block outside the file")
         out.append((name, e, at, size))
     return out
@@ -206,7 +211,8 @@ def resource_replace(data: bytes, name: str, nth: int, new: bytes) -> bytes:
     for b in after:
         was = struct.unpack_from("<I", out, b[1] + 4)[0]
         _put_u32(out, b[1] + 4, was + room - gap)
-    _put_u32(out, 0, len(out))
+    # VSND/VTEX can carry a stream after the structured part of the resource.
+    _put_u32(out, 0, struct.unpack_from("<I", data)[0] + room - gap)
     return bytes(out)
 
 
@@ -323,7 +329,8 @@ class KV3Block:
                  fields: Dict[str, Tuple[int, int]], blob_part: bytes, tail: bytes,
                  inline: List[Tuple[int, int]], originals: List[bytes]):
         self.version, self.format = version, fmt
-        self.buffers, self.strings, self.root = buffers, strings, root
+        self.buffers: list[bytes | bytearray] = list(buffers)
+        self.strings, self.root = strings, root
         self.blobs, self.originals = blobs, originals
         self.head, self.method, self.fields = head, method, fields
         self.blob_part, self.tail, self.inline = blob_part, tail, inline
@@ -377,7 +384,7 @@ class KV3Block:
         if node.type_at is None or v not in (0.0, 1.0):
             return False
         one = v == 1.0
-        want = ({27, 26} if node.ty >= 26 else {16, 15} if node.ty <= 16 else {18, 17})[one]
+        want = (26 if node.ty >= 26 else 15 if node.ty <= 16 else 17) + int(one)
         mask = 0x3F if self.version >= 3 else 0x7F
         at = node.type_at
         buf = self._mut_buffer(at.buffer)
@@ -414,7 +421,8 @@ class KV3Block:
                 out = list(self.buffers)
                 _put_i32(head, self._field_at("blobs"), sum(len(b) for b in self.blobs))
         packed = []
-        for b in out:
+        for buffer in out:
+            b = bytes(buffer)
             if self.method == LZ4:
                 packed.append(lz4_literals(b))
             elif self.method == ZSTD:
@@ -436,7 +444,7 @@ class KV3Block:
         res += self.tail
         return bytes(res)
 
-    _blob_table = None   # (lengths_at, count, frames_at, frames, frame_size, lz4, buf)
+    _blob_table: Optional[tuple[int, int, int, int, int, bool, int]] = None   # (lengths_at, count, frames_at, frames, frame_size, lz4, buf)
 
     def _field(self, name: str) -> int:
         return self.fields.get(name, (0, 0))[0]
@@ -469,6 +477,8 @@ class KV3Block:
 
     def _rewrite_blobs(self, head: bytearray) -> bytes:
         t = self._blob_table
+        if t is None:
+            raise KV3Error("kv3: no blob table")
         lengths_at, count, frames_at, frames, frame_size, lz4, buf = t
         chunks = []
         for b in self.blobs:
@@ -556,13 +566,13 @@ def kv3_read(block: bytes) -> KV3Block:
         buffers = [unpack(h("unc1"), h("cmp1")), unpack(h("unc2"), h("cmp2"))]
     elif method == ZSTD:
         n = max(0, h("cmp"))
-        frames = _zstd_frames(block[p:p + n])
+        zstd_frames = _zstd_frames(block[p:p + n])
         p += n
-        raw = frames[0] if frames else b""
+        raw = zstd_frames[0] if zstd_frames else b""
         if len(raw) != max(0, h("unc")):
             raise KV3Error("kv3: a zstd buffer of another size")
         buffers = [raw]
-        zstd_blobs = b"".join(frames[1:])
+        zstd_blobs = b"".join(zstd_frames[1:])
     else:
         csize = (len(block) - header_end) if version == 1 else h("cmp")
         buffers = [unpack(h("unc"), csize)]
@@ -647,7 +657,7 @@ def kv3_read(block: bytes) -> KV3Block:
     trailer_at = t_end + count * 4
     blob_lengths = None
     blob_table = None
-    if t_end <= len(buffers[tbuf]) - 4 and struct.unpack_from("<I", buffers[tbuf], trailer_at)[0] != TRAILER:
+    if trailer_at > len(buffers[tbuf]) - 4 or struct.unpack_from("<I", buffers[tbuf], trailer_at)[0] != TRAILER:
         raise KV3Error("kv3: no trailer after the types")
     if count:
         frames_at = trailer_at + 4
@@ -667,7 +677,7 @@ def kv3_read(block: bytes) -> KV3Block:
         lengths_at, cnt, frames_at, frames, frame_size, lz4b, _bt = blob_table
         lengths = [i32(tbuf, lengths_at + k * 4) for k in range(cnt)]
         total = sum(lengths)
-        if total != h("blobs") or total < 0:
+        if total != h("blobs") or any(n < 0 for n in lengths):
             raise KV3Error("kv3: the blob lengths do not add up")
         data = bytearray(total)
         if zstd_blobs is not None:
@@ -697,13 +707,13 @@ def kv3_read(block: bytes) -> KV3Block:
                 blob_data = block[pp:pp + need]
                 pp += need
             else:
-                f, o = 0, 0
+                frame_index, o = 0, 0
                 for n in lengths:
                     left = max(0, n)
                     while left > 0:
-                        if f >= frames:
+                        if frame_index >= frames:
                             raise KV3Error("kv3: the blob frames ran out")
-                        size = u16(tbuf, frames_at + f * 2)
+                        size = u16(tbuf, frames_at + frame_index * 2)
                         src = block[pp:pp + size]
                         got = _lz4_into(src, data, o, min(frame_size, left))
                         if got == 0:
@@ -711,7 +721,7 @@ def kv3_read(block: bytes) -> KV3Block:
                         pp += size
                         o += got
                         left -= got
-                        f += 1
+                        frame_index += 1
                 blob_data = bytes(data)
             if struct.unpack_from("<I", block, pp)[0] != TRAILER:
                 raise KV3Error("kv3: no trailer after the blobs")
@@ -962,7 +972,7 @@ class _Writer:
         else:
             self.types.append(t)
 
-    def int(self, n: int):
+    def write_int(self, n: int):
         self.l4 += struct.pack("<i", n)
 
     def write(self, n: Node, slot: int):
@@ -983,19 +993,19 @@ class _Writer:
                 else:
                     raise KV3Error(f"kv3: a number {len(raw)} bytes wide")
             elif n.ty == 26:
-                self.int(0)
+                self.write_int(0)
             elif n.ty == 27:
-                self.int(1)
+                self.write_int(1)
         elif n.kind == "other":
             if n.ty == 2 and n.value is not None:
                 self.l1.append(n.value)
         elif n.kind == "string":
-            self.int(self.sid(n.s))
+            self.write_int(self.sid(n.s))
         elif n.kind == "blob":
             self.blobs.append(self.kv.blobs[n.index])
         elif n.kind == "array":
             self.arrays += 1
-            self.int(len(n.items))
+            self.write_int(len(n.items))
             if slot == 10:
                 if n.element is None:
                     raise KV3Error("kv3: a typed array with no element type")
@@ -1010,11 +1020,11 @@ class _Writer:
                     self.write(x, st)
         elif n.kind == "object":
             self.objects += 1
-            self.int(len(n.members))
+            self.write_int(len(n.members))
             for name, x in n.members:
                 st = _slot_type(x)
                 self.ty(st, x.flag)
-                self.int(self.sid(name))
+                self.write_int(self.sid(name))
                 self.write(x, st)
 
 
@@ -1154,15 +1164,21 @@ def resource_references(data: bytes) -> List[str]:
     if not any(b[0] == "RERL" for b in resource_blocks(data)):
         return []
     r = resource_data(data, "RERL", 0)
-    first = struct.unpack_from("<I", r, 0)[0]
-    n = struct.unpack_from("<I", r, 4)[0]
+    if len(r) < 8:
+        raise KV3Error("resource: truncated RERL header")
+    first, n = struct.unpack_from("<II", r)
+    if n and (first < 8 or first + n * 16 > len(r)):
+        raise KV3Error("resource: invalid RERL table")
     out = []
     for k in range(n):
         e = first + k * 16
-        s = e + 8 + struct.unpack_from("<I", r, e + 8)[0]
-        rest = r[s:]
-        z = rest.find(b"\x00")
-        out.append(rest[:z if z >= 0 else len(rest)].decode("utf-8", "replace"))
+        s = e + 8 + struct.unpack_from("<q", r, e + 8)[0]
+        if not 0 <= s < len(r):
+            raise KV3Error("resource: invalid RERL string offset")
+        z = r.find(b"\x00", s)
+        if z < 0:
+            raise KV3Error("resource: unterminated RERL string")
+        out.append(r[s:z].decode("utf-8", "replace"))
     return out
 
 

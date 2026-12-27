@@ -40,11 +40,10 @@ class CleanupManager:
     @staticmethod
     def get_cache_size() -> int:
         size = 0
-        for d in [CACHE_DIR, ICONS_DIR, BACKUP_DIR]:
+        for d in [CACHE_DIR]:
             if d.exists():
                 for f in d.rglob("*"):
                     if f.is_file(): size += f.stat().st_size
-        if LOG_FILE.exists(): size += LOG_FILE.stat().st_size
         return size
     @staticmethod
     def format_size(size: int) -> str:

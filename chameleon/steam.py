@@ -27,6 +27,10 @@ class SteamDetector:
             if c.exists(): return c
         return None
     @staticmethod
+    def is_dota(root: Path) -> bool:
+        return (root / "game/dota/pak01_dir.vpk").is_file()
+
+    @staticmethod
     def detect_dota(steam_path: Path) -> Optional[Path]:
         vdf_path = steam_path / "steamapps/libraryfolders.vdf"
         libraries = [steam_path / "steamapps"]
@@ -37,6 +41,6 @@ class SteamDetector:
                 if lib.exists(): libraries.append(lib)
         for lib in libraries:
             dota_path = lib / "common" / "dota 2 beta"
-            if dota_path.exists(): return dota_path
+            if SteamDetector.is_dota(dota_path): return dota_path
         return None
 

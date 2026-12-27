@@ -40,6 +40,8 @@ def check(fetch: Optional[Callable[[str], str]] = None, current: Optional[str] =
         latest = (fetch or _fetch)(VERSION_URL).strip().splitlines()[0].strip()
     except Exception:
         return out                                   # offline / no file yet: silently nothing
+    if not re.fullmatch(r"v?\d{1,6}(?:\.\d{1,6}){2}", latest):
+        return out
     out["latest"] = latest
     out["available"] = parse(latest) > parse(cur)
     return out

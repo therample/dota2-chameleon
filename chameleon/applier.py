@@ -1,4 +1,5 @@
 from .common import *
+import tempfile
 from .deps import BaseIndex, walk
 from .itemdef import *
 from .itemdef import merge_asset_modifiers
@@ -12,12 +13,13 @@ from .extras import *
 from .database import *
 from .gameinfo import *
 from . import soundevents
-from .soundevents import SoundEventIndex, pack_scripts_of, stock_script_for
+from .soundevents import SoundEventIndex, pack_scripts_of
 from . import prismatic
 from . import kinetic as kinetic_mod
 from . import couriers as courier_mod
 from .prismatic import RECOLOR_SETS, hero_sets
 from .cursors import CursorPackInstaller
+from .selection import exclusive_categories, restore_selection
 # ==============================================================================
 # SKIN APPLIER
 # ==============================================================================
@@ -64,17 +66,17 @@ def _emblem_without_aura(src: dict) -> Optional[dict]:
 class SkinApplier:
     MAX_PACK_BYTES = 1024 * 1024 * 1024
 
-    def __init__(self, dota_path: Path, database: 'SkinDatabase', config: dict = None):
+    def __init__(self, dota_path: Path, database: 'SkinDatabase', config: Optional[dict] = None):
         self.dota_path = dota_path
         self.database = database
-        self.config = config or {}
+        self.config = config if config is not None else {}
         self.override_dir = CACHE_DIR / "override_build"
-        self.gameinfo = GameInfoManager(dota_path, sign=bool((config or {}).get('patch_signatures', True)))
+        self.gameinfo = GameInfoManager(dota_path, sign=bool((config or {}).get('patch_signatures', False)))
         self.active_overrides: Dict[str, str] = {}
         self._data_changed = False
         self.disabled: set = set()
         self.persona_parts: Dict[str, dict] = {}
-        self.pack_resources: bool = config.get("pack_resources", True)
+        self.pack_resources: bool = self.config.get("pack_resources", True)
         self.river_color_builder = RiverColorVPKBuilder(database.vpk_readers)
         self.background_builder = BackgroundVPKBuilder(database.vpk_readers)
         self.cursors = CursorPackInstaller(dota_path, database.vpk_readers)
@@ -82,8 +84,10 @@ class SkinApplier:
         self._packed_resources: Set[str] = set()
         self.last_report: dict = {}
         self.last_pack_report: dict = {}
+        self._build_lock = threading.Lock()
         self.active_styles: Dict[str, int] = {}
-        self._generated_sounds: Dict[str, bytes] = {}   # rebuilt .vsndevts_c scripts (announcers)
+        self._generated_sounds: Dict[str, bytes] = {}
+        self._voice_stats: dict = {}
         self.gem_colors: Dict[str, Tuple[int, int, int]] = {}   # hero -> chosen prismatic colour
         self._generated_colors: Dict[str, bytes] = {}   # recoloured files of the current build
         self._kinetic_models: Dict[str, bytes] = {}      # hero models patched for kinetic gems
@@ -112,6 +116,14 @@ class SkinApplier:
         if cat in ("taunts", "gems"):
             return False                     # taunts / gems need a hero: use apply_taunt / apply_gem
         key = self._cat_key(cat, item)
+        exclusive = exclusive_categories(cat)
+        if exclusive:
+            # The different prefabs share a single visual target.
+            for other in list(self.active_overrides):
+                if self.category_of_key(other) in exclusive:
+                    self.active_overrides.pop(other)
+                    self.disabled.discard(other)
+        self.disabled.discard(key)
         self.active_overrides.pop(key, None)
         self.active_overrides[key] = item_name
         return True
@@ -122,7 +134,7 @@ class SkinApplier:
 
     def apply_hero_skin(self, hero_name, item_name, item_slot=""):
         item = self.database.items.get(item_name)
-        if not item:
+        if not item or self.database.is_system_item(item):
             return False
         if item.item_slot == "taunt" or item_name in self.database.taunts:
             return False                       # taunts are not supported
@@ -139,6 +151,7 @@ class SkinApplier:
                 log.warning("Hero %s has no slot '%s' - item %s not applied", hero_name, slot, item_name)
                 return False
         key = f"hero::{hero_name}::{resolved}"
+        self.disabled.discard(key)
         self.active_overrides.pop(key, None)
         self.active_overrides[key] = item_name
         self._drop_overlaps(hero_name, key)
@@ -262,7 +275,7 @@ class SkinApplier:
             return False
         try:
             r, g, b = (int(round(float(c))) for c in rgb)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
         if not all(0 <= c <= 255 for c in (r, g, b)):
             return False
@@ -359,18 +372,25 @@ class SkinApplier:
 
     def set_enabled(self, on: bool) -> bool:
         pak, off = self.pak_path, Path(str(self.pak_path) + ".off")
+        if self._build_lock.locked() or (pak.exists() and off.exists()):
+            return False
         moved = False
         if on and off.exists():
+            registered = self.gameinfo.is_injected()
             off.replace(pak)
+            # Steam may have reset the search path while this mod was paused.
+            if not registered and not self.repair_registration():
+                pak.replace(off)
+                return False
             moved = True
         if not on and pak.exists():
             pak.replace(off)
             moved = True
         # the cursor pack is loose files next to the game's own: it follows the switch
         try:
-            if on and self.cursor_pack:
+            if moved and on and self.cursor_pack:
                 self.cursors.install(self.cursor_pack)      # (n, why, warn): a switch only re-writes
-            elif not on:
+            elif moved and not on:
                 self.cursors.restore()
         except Exception as ex:
             log.warning("cursors not switched: %s", ex)
@@ -382,8 +402,9 @@ class SkinApplier:
     def launch_dota(self, params=""):
         try:
             launch_params = params or self.config.get("launch_parameters", "")
-            url = f"steam://run/570//{launch_params.replace(' ', '%20')}" if launch_params else "steam://run/570"
-            webbrowser.open(url)
+            url = "steam://run/570//" + quote(launch_params, safe="-") if launch_params else "steam://run/570"
+            if not webbrowser.open(url):
+                return False
             log.info(f"Launching Dota 2 with params: {launch_params}")
             return True
         except Exception as e:
@@ -396,9 +417,15 @@ class SkinApplier:
         a pickle snapshot - in memory AND on disk (the build MUTATES the tree, so every commit
         needs a fresh copy; an unpickle round trip is many times faster than re-parsing the
         ~50 MB text, which used to happen on the first Apply of every session)."""
+        import io
         import pickle
+
+        class TreeReader(pickle.Unpickler):
+            def find_class(self, module, name):
+                raise pickle.UnpicklingError("Expected plain item data")
+
         path = CACHE_DIR / "items_game.txt"
-        if not path.exists():
+        if not path.exists() and not self.database._ensure_items_game_in_cache():
             return None
         try:
             st = path.stat()
@@ -408,7 +435,7 @@ class SkinApplier:
         cached = getattr(self, "_items_game_cache", None)
         if cached is not None and cached[0] == stamp and stamp is not None:
             try:
-                return pickle.loads(cached[1])
+                return pickle.loads(cached[1])[1]
             except Exception:
                 pass                                    # a stale/broken snapshot: re-parse below
         if stamp is not None:
@@ -416,12 +443,11 @@ class SkinApplier:
                 snap = CACHE_DIR / "items_game_snapshot.bin"   # parsed tree right here (same stamp)
                 if snap.exists():
                     raw = snap.read_bytes()
-                    disk_stamp, disk_tree = pickle.loads(raw)
-                    if disk_stamp == stamp:
-                        # the in-memory blob keeps its ONE shape - pickle of `loaded` itself -
-                        # so the next commit's memory hit unpacks the same 4-tuple as a fresh parse
-                        self._items_game_cache = (stamp, pickle.dumps(disk_tree, pickle.HIGHEST_PROTOCOL))
-                        return disk_tree                # plain dicts/lists: nothing version-specific
+                    disk_stamp, disk_tree = TreeReader(io.BytesIO(raw)).load()
+                    if (disk_stamp == stamp and isinstance(disk_tree, tuple) and len(disk_tree) == 4
+                            and all(isinstance(part, dict) for part in disk_tree)):
+                        self._items_game_cache = (stamp, raw)
+                        return disk_tree
             except Exception:
                 pass
         text = path.read_text(encoding="utf-8", errors="ignore")
@@ -437,15 +463,14 @@ class SkinApplier:
         if stamp is not None:
             blob = None
             try:
-                blob = pickle.dumps(loaded, pickle.HIGHEST_PROTOCOL)
+                blob = pickle.dumps((stamp, loaded), pickle.HIGHEST_PROTOCOL)
             except Exception:
                 blob = None
             if blob is not None:
                 self._items_game_cache = (stamp, blob)
                 try:                                     # best effort: the snapshot is an optimization,
                     tmp = CACHE_DIR / "items_game_snapshot.bin.tmp"   # never a dependency
-                    with open(tmp, "wb") as f:
-                        pickle.dump((stamp, loaded), f, pickle.HIGHEST_PROTOCOL)
+                    tmp.write_bytes(blob)
                     tmp.replace(CACHE_DIR / "items_game_snapshot.bin")
                 except Exception:
                     pass
@@ -486,10 +511,8 @@ class SkinApplier:
 
     def _sound_cursor_swaps(self, cat: str, src: dict, defaults: List[dict]) -> int:
         """
-        Announcers / mega-kills: ONE script goes into the mod pak under the STOCK script's own
-        path, holding the pack's events under the stock event names (the D2PFX layout, which the
-        game reads in place of Valve's own - see soundevents.py). Nothing else is packed: the
-        pack's voice files are already in the game. Cursors: nothing is packed at all - the pack
+        Announcers and mega-kills use the pack's own events and response rules.
+        Cursors: nothing is packed at all - the pack
         is installed as loose files over the game's own cursor folder after the mod pak is
         written (the engine reads its cursors from disk, and a packed copy never wins; see
         cursors.py).
@@ -524,21 +547,14 @@ class SkinApplier:
         return 0
 
     def _announcer_scripts(self, cat: str, mods: List[dict]) -> int:
-        """
-        The pack's voice under the stock script's path, one script per chosen pack. The stock
-        script is read from the game's own files and rebuilt with the pack's events (soundevents.
-        build_pack_script); the mod pak then shadows it, and the game plays the pack's files -
-        which its own paks already hold - for every line the pack has a voice for.
-        """
+        """Build each channel independently, even when both picks use the same DLC."""
         scripts = pack_scripts_of(mods)
         want_killing_spree = (cat == "mega_kills")
         chosen = [s for s in scripts if s.endswith("_killing_spree.vsndevts") == want_killing_spree]
-        if not chosen:
-            chosen = list(scripts)          # a pack whose script does not follow the naming: use what is there
         idx = self._sound_index()
         n = 0
         for script in chosen:
-            stock, confident = stock_script_for(script)
+            stock = soundevents.STOCK_KILLING_SPREE if want_killing_spree else soundevents.STOCK_ANNOUNCER
             stock_c = stock if stock.endswith("_c") else stock + "_c"
             pack_c = script if script.endswith("_c") else script + "_c"
             stock_bytes = idx.script(stock_c)
@@ -548,15 +564,17 @@ class SkinApplier:
                     log.warning("pack script %s not found in the game files", pack_c)
                 continue                     # nothing to build from: leave the sounds alone
             try:
-                new_script, st = soundevents.build_pack_script(stock_bytes, pack_bytes, script, stock)
+                new_script, st = soundevents.build_pack_script(
+                    stock_bytes, pack_bytes, script, stock, index=idx, rules_out=self._generated_sounds)
             except Exception as ex:
                 log.warning("announcer script %s not rebuilt: %s", script, ex)
                 continue
             self._generated_sounds[stock_c] = new_script
-            n += st["kept"]
-            log.info("announcer %s: %d/%d stock lines now play the pack's voice "
-                     "(%d pack events, %d merged variant lines, %d tail matches)",
-                     script, st["kept"], st["stock"], st["pack"], st["merged"], st["tails"])
+            self._voice_stats[cat] = dict(st, script=script)
+            n = st["routed"] or st["kept"]
+            log.info("%s: %d native events, %d referenced in response rules, %d stock aliases",
+                     script, st["pack"], st["routed"], st["kept"])
+            break
         return n
 
     def _gem_own_folders(self, short: str, sets: List[str], items: dict, prefabs: dict) -> List[str]:
@@ -747,10 +765,10 @@ class SkinApplier:
                 log.warning("stock swap %s <- %s: the replacement could not be read", old_c, new_c)
         return out
 
-    def _generate_modified_items_game(self) -> Tuple[str, Dict[str, str]]:
+    def _generate_modified_items_game(self) -> Tuple[Optional[str], Dict[str, str]]:
         loaded = self._load_items_game()
         if not loaded:
-            return "", {}
+            return None, {}
         data, root, items, prefabs = loaded
         report: List[dict] = []
         hero_models: Dict[str, str] = {}
@@ -758,8 +776,9 @@ class SkinApplier:
         self._swap_pairs: Dict[str, str] = {}
         self._courier_skins: Dict[str, int] = {}          # stock path -> material group of the picked courier
         self._ring_swapped = False                         # an emblem replaced the selection ring (needs the ring on)
-        self._generated_sounds: Dict[str, bytes] = {}   # rebuilt .vsndevts_c scripts (announcers)
-        self._kinetic_models: Dict[str, bytes] = {}      # hero models patched for kinetic gems
+        self._generated_sounds = {}
+        self._voice_stats = {}
+        self._kinetic_models = {}      # hero models patched for kinetic gems
         kinetic_by_hero: Dict[str, List[dict]] = {}
         kinetic_carriers: Dict[str, List[dict]] = {}    # the models of items that ship the gem
         courier_fx: List[Tuple[str, str, dict]] = []
@@ -923,6 +942,14 @@ class SkinApplier:
             elif kind == "cat" and len(parts) >= 3:
                 cat = parts[1]
                 own = items.get(str(item.item_id), {}) if item else {}
+                if cat == "team_teleports":
+                    pair = self.database._team_teleport(src)
+                    if not pair:
+                        report.append({"key": key, "item": item_name, "error": "Incomplete teleport effect"})
+                        continue
+                    # The event item is a tool. Only its two particle modifiers belong to the TP slot.
+                    own = {"prefab": "teleport_effect", "item_slot": "teleport_effect"}
+                    src = dict(own, player_loadout="1", item_class="dota_item_wearable", visuals=pair)
                 ids = find_default_ids(items, resolve_prefabs(own, prefabs), prefabs, defaults_cache)
                 mode = self.config.get("default_mode", "auto")
                 notes: List[str] = []
@@ -935,15 +962,21 @@ class SkinApplier:
                 if cat == "couriers":
                     self._courier_swaps([resolve_prefabs(items[i], prefabs) for i in ids], src)
                 ring_swapped = False
-                if cat == "emblems" or (cat in ("announcers", "mega_kills", "cursors", "shaders") and mode != "create"):
+                if cat in ("emblems", "announcers", "mega_kills") or (cat in ("cursors", "shaders") and mode != "create"):
                     n_sw = self._sound_cursor_swaps(cat, src, [items[i] for i in ids])
                     if cat == "emblems" and n_sw:
                         ring_swapped = True
                         self._ring_swapped = True
                     if cat in ("announcers", "mega_kills"):
                         if n_sw:
-                            notes.append(f"{n_sw} line(s) of the stock script now play the pack's voice "
-                                         f"(the pack's events under the stock names, the D2PFX layout)")
+                            stats = self._voice_stats[cat]
+                            notes.append(f"{stats['pack']} native events, {stats['routed']} referenced by "
+                                         f"response rules, {stats['kept']} stock aliases, {stats['extra']} extra takes")
+                            # The stock speaker already plays this bank. Equipping the DLC
+                            # modifier as well can load a second speaker and duplicate events.
+                            record(key, item_name, ids, {}, extra={"note": "; ".join(notes),
+                                                                 "voice_source": "stock_bank"})
+                            continue
                         else:
                             # a chosen voice that replaced nothing must be SAID, not left to wonder
                             # about: the pack's script was not found, or nothing matched it
@@ -1018,10 +1051,10 @@ class SkinApplier:
         # gem's animations set free in them
         for hero, entries in kinetic_by_hero.items():
             model = (self.database.hero_models or {}).get(hero, "")
-            extra = {c.get("model", ""): c.get("model", "") for c in kinetic_carriers.get(hero, ())
+            carrier_models = {c.get("model", ""): c.get("model", "") for c in kinetic_carriers.get(hero, ())
                      if c.get("model")}
             try:
-                files = kinetic_mod.kinetic_files(self._base_index(), model, entries, extra)
+                files = kinetic_mod.kinetic_files(self._base_index(), model, entries, carrier_models)
                 if not files:
                     # a kinetic pick that changed nothing is NOT "applied" - it
                     # gets the same red-report treatment as every other silent no-op
@@ -1030,13 +1063,13 @@ class SkinApplier:
                             r["error"] = "nothing to change on this hero (the gem's animations/effects are not in the game files)"
             except Exception as ex:
                 log.warning("kinetic %s: %s", hero, ex)
-                if not extra:
+                if not carrier_models:
                     for r in report:
                         if r.get("key", "").startswith(f"kinetic::{hero}::"):
                             r["error"] = f"the hero's model could not be patched: {ex}"
                     continue
                 try:            # the stock model is gone, but the gem's own items' models remain
-                    files = kinetic_mod.kinetic_files(self._base_index(), "", entries, extra)
+                    files = kinetic_mod.kinetic_files(self._base_index(), "", entries, carrier_models)
                     if not files:
                         # a kinetic pick that changed nothing is NOT "applied" - it
                         # gets the same red-report treatment as every other silent no-op
@@ -1053,11 +1086,11 @@ class SkinApplier:
                        f"the gem's animations play without the gem ({names})"
             else:
                 note = ("the gem's animations are carried by its own item (equip that item for "
-                        f"them): {names}") if extra else f"nothing to patch for {names}"
+                        f"them): {names}") if carrier_models else f"nothing to patch for {names}"
             for r in report:
                 if r.get("key", "").startswith(f"kinetic::{hero}::") and not r.get("error"):
                     # an honest no-change error (set above) is never overwritten
-                    if not files and not extra:
+                    if not files and not carrier_models:
                         r["error"] = "the hero's model could not be read from the game files"
                     else:
                         r["note"] = note
@@ -1083,8 +1116,8 @@ class SkinApplier:
                                "error": "nothing of this hero changes with a gem"})
                 continue
             arcana_set = next((k for k in sets if k in prismatic.ARCANA_SETS), "")
-            rest = [k for k in sets if k != arcana_set]
-            files: Dict[str, bytes] = {}
+            other_sets = [k for k in sets if k != arcana_set]
+            files = {}
             failed: List[Tuple[str, str]] = []
             n_colors = 0
             try:
@@ -1095,11 +1128,10 @@ class SkinApplier:
                     # baked in the chosen colour - so the colour shows on the DEFAULT set too,
                     # not only on an arcana that was bought and equipped
                     files, failed, n_colors = prismatic.build_arcana(index, arcana_set, rgb, picked_ids, extra_own)
-                if rest:
+                if other_sets:
                     # one walk over the VPKs for every other gem-coloured set of the hero
-                    more, more_failed, more_colors = prismatic.recolor_sets(index, rest, rgb, extra_own=extra_own)
-                    for p, d in more.items():
-                        files[p] = d            # a set's own folder beat the arcana's shared one
+                    more, more_failed, more_colors = prismatic.recolor_sets(index, other_sets, rgb, extra_own=extra_own)
+                    files.update(more)            # a set's own folder beat the arcana's shared one
                     failed = failed + more_failed
                     n_colors += more_colors
             except Exception as ex:
@@ -1111,8 +1143,8 @@ class SkinApplier:
             entry = {"key": f"gemcolor::{short}", "item": f"custom colour {rgb[0]},{rgb[1]},{rgb[2]}",
                      "targets": [], "replaces_particles": len(files)}
             if files:
-                names = [RECOLOR_SETS[k]["name"] for k in sets if k in RECOLOR_SETS]
-                note = (f"{len(files)} file(s) recoloured ({n_colors} colours) for: {', '.join(names)}")
+                set_names = [RECOLOR_SETS[k]["name"] for k in sets if k in RECOLOR_SETS]
+                note = (f"{len(files)} file(s) recoloured ({n_colors} colours) for: {', '.join(set_names)}")
                 if arcana_set:
                     note += "; the arcana's own look put under the hero's names, so it shows without the arcana too"
                 if failed:
@@ -1129,6 +1161,8 @@ class SkinApplier:
         self.last_report = {"overrides": report}
         if hero_models:
             self._data_changed = True
+        if not self._data_changed:
+            return "", {}  # Model-only swaps need no serialization of the entire item database.
         return KeyValueWriter.write(data), self._patched_hero_files(hero_models)
 
     def _create_hero_default(self, items: dict, hero: str, slot: str, src: dict) -> str:
@@ -1250,12 +1284,14 @@ class SkinApplier:
                 target = old if old.endswith("_c") else old + "_c"
                 out[target] = data
                 if full:
-                    files, miss = walk(index, [new])
+                    files, miss = walk(index, [new], max_bytes=self.MAX_PACK_BYTES)
+                    if miss:
+                        missing_all.setdefault(item_name, []).extend(sorted(miss))
                     for p, d in files.items():
                         out.setdefault(p, d)
             paths = self._meaningful_paths(src)
             if full:
-                files, miss = walk(index, sorted(paths))
+                files, miss = walk(index, sorted(paths), max_bytes=self.MAX_PACK_BYTES)
                 for p, d in files.items():
                     out.setdefault(p, d)
                 miss = {m for m in miss if not m.endswith(".vmap")}
@@ -1286,7 +1322,7 @@ class SkinApplier:
                         self.last_report["gem_colored_pack_files"] += n
         self.last_report["pack_mode"] = "full" if full else "minimal"
         self.last_report["packed_files"] = len(out)
-        self.last_report["missing_references"] = missing_all
+        self.last_report["missing_references"] = {name: sorted(set(paths)) for name, paths in missing_all.items()}
         return out
 
     @staticmethod
@@ -1330,7 +1366,7 @@ class SkinApplier:
     def write_autoexec(self):
         """Keep the managed block in step with the picks (present with an emblem, gone without)."""
         p = self.autoexec_path
-        old = p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
+        old = p.read_bytes().decode("latin1") if p.exists() else ""
         clean = self._strip_autoexec_block(old)
         block = self._autoexec_block()
         if block and clean and not clean.endswith("\n"):
@@ -1338,9 +1374,9 @@ class SkinApplier:
         new = clean + block
         if new == old:
             return
-        if new.strip():
+        if new:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(new, encoding="utf-8")
+            GameInfoManager._write(p, new)
         elif p.exists():
             p.unlink()
 
@@ -1348,12 +1384,12 @@ class SkinApplier:
         p = self.autoexec_path
         if not p.exists():
             return
-        text = p.read_text(encoding="utf-8", errors="ignore")
+        text = p.read_bytes().decode("latin1")
         clean = self._strip_autoexec_block(text)
         if clean == text:
             return
-        if clean.strip():
-            p.write_text(clean, encoding="utf-8")
+        if clean:
+            GameInfoManager._write(p, clean)
         else:
             p.unlink()
 
@@ -1362,13 +1398,19 @@ class SkinApplier:
     MODEL_CATS = {"roshan", "ancients", "tormentor", "statues"}
     # effects shown on / around heroes. "slot" (default): a base item in the equipped slot - this is what shows in the Dota
     # loadout and what worked for the map effects / emblems. "hero": attach to the heroes' own main items instead (online).
-    EFFECT_CATS = {"emblems", "head_effects", "teleport_effects", "blink_effects", "death_effects", "kill_effects",
+    EFFECT_CATS = {"emblems", "head_effects", *TELEPORT_CATEGORIES, "blink_effects", "death_effects", "kill_effects",
                    "shaders"}
     CREATE_ALWAYS = MODEL_CATS | EFFECT_CATS
 
     STAGES = (("scan", 6), ("build", 22), ("resources", 34), ("extras", 12), ("write", 18), ("register", 8))
 
     def commit(self, progress_callback=None) -> bool:
+        # A startup repair and a manual Apply can otherwise use the same
+        # temporary output and mutate each other's list of replacements.
+        with self._build_lock:
+            return self._commit(progress_callback)
+
+    def _commit(self, progress_callback=None) -> bool:
         """
         Build ONE pak01_dir.vpk: patched scripts + the few resources the picks need.
         Progress is reported as "@@<percent>|<stage>|<detail>" (the UI draws the stage bar from it) plus plain text.
@@ -1397,13 +1439,11 @@ class SkinApplier:
             self._data_changed = False
             self.cursor_pack = ""                     # set again by the cursors pick, if any
             self.mod_dir.mkdir(parents=True, exist_ok=True)
-            for old in list(self.mod_dir.glob("pak*_dir.vpk")) + list(self.mod_dir.glob("pak*_dir.vpk.off")):
-                old.unlink()
             stage("scan", 1, "Preparing")
 
             stage("build", 0, "Rewriting items_game")
             items_text, extra_scripts = self._generate_modified_items_game()
-            if not items_text:
+            if items_text is None:
                 say("Error: items_game.txt not available - rebuild the database in Settings")
                 return False
             builder = VPKBuilder()
@@ -1430,15 +1470,18 @@ class SkinApplier:
                         {"key": "swap::" + o, "item": o,
                          "error": f"the replacement file {n} could not be read from the game - the item keeps its own model path"})
             for pth, data in (self._generated_sounds or {}).items():
-                builder.add_data(data, pth)                       # the announcer scripts (the D2PFX layout)
+                builder.add_data(data, pth)
             if self._generated_sounds:
                 self.last_report["announcer_scripts"] = sorted(self._generated_sounds)
+                self.last_report["voices"] = self._voice_stats.copy()
             if self.pack_resources:
                 stage("resources", 0, "Collecting resources")
                 files = self._collect_pack_files(lambda m: None)
                 n = max(1, len(files))
                 for i, (vpk_path, data) in enumerate(files.items(), 1):
-                    builder.add_data(data, vpk_path)
+                    # An unmodified dependency must not cover an explicit model/sound swap.
+                    if not builder.contains(vpk_path):
+                        builder.add_data(data, vpk_path)
                     if i % 8 == 0 or i == n:
                         stage("resources", i / n, f"{i}/{n} files")
             stage("resources", 1, "Resources ready")
@@ -1471,14 +1514,28 @@ class SkinApplier:
 
             stage("write", 0, "Writing the mod file")
             pak = self.pak_path
-            builder.build_standalone(pak)
-            self.write_autoexec()
-            stage("write", 1, "Mod file written")
-
-            stage("register", 0, "Registering in gameinfo")
-            if not self.gameinfo.inject_vpk():
-                say("Error: could not patch gameinfo_branchspecific.gi")
-                return False
+            with tempfile.TemporaryDirectory(dir=self.mod_dir, prefix=".build-") as work:
+                staged = Path(work) / pak.name
+                builder.build_standalone(staged)
+                stage("write", 1, "Mod file written")
+                stage("register", 0, "Registering in gameinfo")
+                # The previous archive stays live until both registration and
+                # autoexec succeed. A locked target must not leave new settings behind.
+                monitored = (self.gameinfo.branch_path, self.autoexec_path)
+                before = {p: p.read_bytes() if p.exists() else None for p in monitored}
+                try:
+                    if not self.gameinfo.inject_vpk():
+                        raise OSError("Could not register gameinfo_branchspecific.gi")
+                    self.write_autoexec()
+                    os.replace(staged, pak)
+                except Exception:
+                    for p, original in before.items():
+                        if original is None:
+                            p.unlink(missing_ok=True)
+                        elif not p.is_file() or p.read_bytes() != original:
+                            GameInfoManager._write(p, original.decode("latin1"))
+                    raise
+            Path(str(pak) + ".off").unlink(missing_ok=True)
             # cursors are loose files: they are written over the game's own cursor folder, with
             # every original backed up, and go back when the pack is taken off (cursors.py)
             try:
@@ -1544,53 +1601,23 @@ class SkinApplier:
                 "disabled": sorted(self.disabled),
                 "river_color": self.river_color_builder.color or "",
                 "background": self.background_builder.background_path or "",
+                "cursor_pack": self.cursor_pack,
             }
         except Exception:
             pass
 
     def load_last_state(self) -> bool:
-        """The saved picks back into the applier (the UI queue shows them again). Returns True
-        when anything was restored."""
-        state = (self.config or {}).get("last_state") or {}
-        if not state:
-            return False
+        """Use the same migration rules as named presets after a Dota update."""
         try:
-            restored = False
-            for key, name in (state.get("overrides") or {}).items():
-                kind = str(key).split("::")[0]
-                ok = False
-                if kind == "kinetic":
-                    ok = self.apply_kinetic(key.split("::")[1], name)
-                elif kind == "hero":
-                    ok = self.apply_hero_skin(key.split("::")[1], name)
-                elif kind == "bugged":
-                    # a bugged-item pick vanished on every restart: its slot is inside the key
-                    ok = self.apply_bugged_item(key.split("::")[1], name)
-                elif kind == "gem":
-                    ok = self.apply_gem(key.split("::")[1], name)
-                elif kind == "cat":
-                    ok = self.apply_category(str(key).split("::")[1], name)
-                if ok:
-                    restored = True
-            for name, sid in (state.get("styles") or {}).items():
-                if self.apply_style(name, int(sid)):
-                    restored = True
-            for hero, rgb in (state.get("gem_colors") or {}).items():
-                if self.apply_gem_color(hero, rgb):
-                    restored = True
-            for key in state.get("disabled") or []:
-                self.disabled.add(key)
-            river = state.get("river_color") or ""
-            if river:
-                self.set_river_color(river)
-                restored = True
-            bg = state.get("background") or ""
-            if bg:
-                self.set_background(bg)
-                restored = True
-            return restored
-        except Exception as ex:
-            log.warning("last state not restored: %s", ex)
+            state = self.config.get("last_state")
+            if not isinstance(state, dict) or not restore_selection(self, state, startup=True):
+                return False
+            pack = state.get("cursor_pack")
+            if isinstance(pack, str) and pack in self.cursors.pack_folders():
+                self.cursor_pack = pack
+            return True
+        except Exception as exc:
+            log.warning("Last state not restored: %s", exc, exc_info=True)
             return False
 
     def repair_registration(self) -> bool:
@@ -1613,23 +1640,31 @@ class SkinApplier:
         return False
 
     def restore(self) -> bool:
-        self.active_overrides.clear()
-        self.active_styles.clear()
-        self.gem_colors.clear()
-        self._generated_colors = {}
-        self._generated_sounds = {}
-        self._kinetic_models = {}
-        self.river_color_builder.clear()
-        self.background_builder.clear()
-        self._packed_resources.clear()
-        self.cursor_pack = ""
-        self.config.pop("last_state", None)
-        try:
-            self.cursors.restore()
-        except Exception as ex:
-            log.warning("cursors not restored: %s", ex)
-        self.gameinfo.remove_vpk()
-        self.remove_autoexec_block()
-        if self.mod_dir.exists():
-            shutil.rmtree(self.mod_dir, ignore_errors=True)
-        return True
+        with self._build_lock:
+            try:
+                if not self.gameinfo.remove_vpk():
+                    return False
+                self.remove_autoexec_block()
+                self.cursors.restore()
+                self.pak_path.unlink(missing_ok=True)
+                Path(str(self.pak_path) + ".off").unlink(missing_ok=True)
+                if self.mod_dir.exists() and not any(self.mod_dir.iterdir()):
+                    self.mod_dir.rmdir()
+            except (OSError, ValueError) as exc:
+                log.error("Restore failed: %s", exc)
+                return False
+            self.config.pop("applied_sig", None)
+            self.active_overrides.clear()
+            self.active_styles.clear()
+            self.disabled.clear()
+            self.persona_parts.clear()
+            self.gem_colors.clear()
+            self._generated_colors = {}
+            self._generated_sounds = {}
+            self._kinetic_models = {}
+            self.river_color_builder.clear()
+            self.background_builder.clear()
+            self._packed_resources.clear()
+            self.cursor_pack = ""
+            self.config.pop("last_state", None)
+            return True

@@ -1,6 +1,5 @@
 from .common import *
-from .itemdef import resolve_prefabs, flatten_style, style_ids, modifiers_by_type, fallback_slot
-from .slots import NON_LOADOUT_SLOTS, slot_sort_key, slot_title
+from .itemdef import resolve_prefabs, flatten_style, style_ids, style_blocks, modifiers_by_type, fallback_slot
 from .itemdef import looks_like_loadout_slot, is_modifier_key, is_persona_part_slot
 from .kv import kv_base
 from .vpk_io import *
@@ -10,6 +9,7 @@ from .models import *
 from .resolver import *
 from .extras import *
 from . import kinetic
+from .catalog import enabled_heroes, hidden_reason, loading_screen_key, loading_screen_rank, display_label
 # ==============================================================================
 # SKIN DATABASE
 # ==============================================================================
@@ -45,12 +45,20 @@ class SkinDatabase:
         self._kinetic_lock = threading.Lock()   # one writer of the modifiers file at a time
         self._items_game_data: Optional[dict] = None
         self._asset_modifiers_table: dict = {}
+        self._cached_slot_map: Optional[dict] = None
+        self._showcase_pool: list[SkinItem]
         self.item_sets: Dict[str, List[str]] = {}
         self.slot_resolver = DynamicSlotResolver()
         self.localization: Dict[str, str] = {}
         self.localization_en: Dict[str, str] = {}
         self.item_language = "english"
         self.hero_files: Dict[str, str] = {}
+        self.categories: Dict[str, Dict[str, SkinItem]] = {}
+        self.catalog_aliases: dict[str, str] = {}
+        self.catalog_search_aliases: dict[str, list[str]] = {}
+        self.filter_reasons: dict[str, str] = {}
+        self._hero_picks: dict[str, list[SkinItem]] = {}
+        self.visible_count = 0
 
     def initialize(self, progress_callback=None) -> bool:
         data = None
@@ -62,6 +70,19 @@ class SkinDatabase:
                     data = None                 # JSON twice on every single start
             except Exception:
                 data = None
+            if data is not None and not isinstance(data.get("meta"), dict):
+                data = None
+            if data is not None:
+                # Game and schema can both change on the same launch.
+                if data["meta"].get("game_sig") != self._game_signature():
+                    for stale in (CACHE_DIR / "items_game.txt", CACHE_DIR / "npc_heroes.txt",
+                                  CACHE_DIR / "items_game_snapshot.bin", CACHE_DIR / "kinetic_modifiers.json"):
+                        try:
+                            stale.unlink(missing_ok=True)
+                        except OSError as exc:
+                            log.warning("Could not invalidate %s: %s", stale.name, exc)
+                    log.info("Game files changed (Dota update), rebuilding the catalog.")
+                    data = None
             if data is not None:
                 if data.get("meta", {}).get("version") != APP_VERSION:
                     log.info("App version changed, clearing database cache.")
@@ -74,21 +95,14 @@ class SkinDatabase:
                 elif data.get("meta", {}).get("item_language", "english") != self.item_language:
                     log.info("Item language changed, clearing database cache.")
                     data = None
-                elif data.get("meta", {}).get("game_sig") != self._game_signature():
-                    log.info("Game files changed (Dota update), clearing database cache.")
+                elif not all(isinstance(data.get(key), dict) for key in ("items", "heroes", "labels", "labels_en", "slot_map")):
                     data = None
-                    # every extracted game file is stale now - including the OTHER languages'
-                    # dota_<lang>.txt (a stale one used to keep old item names forever).
-                    # the first two used to be bare names, which deleted
-                    # items_game.txt / npc_heroes.txt from the WORKING DIRECTORY instead of the
-                    # cache - the cache kept serving stale files after a Dota update.
-                    for stale in ((CACHE_DIR / "items_game.txt", CACHE_DIR / "npc_heroes.txt",
-                                   CACHE_DIR / "items_game_snapshot.bin", CACHE_DIR / "kinetic_modifiers.json")
-                                  + tuple(CACHE_DIR.glob("dota_*.txt"))):
-                        stale.unlink(missing_ok=True)
-                elif data.get("items", {}):
-                    first_item = list(data["items"].values())[0]
-                    if "raw_item_data" not in first_item:
+                elif (data["meta"].get("total_items") != len(data["items"])
+                      or data["meta"].get("total_heroes") != len(data["heroes"])):
+                    data = None
+                elif data["items"]:
+                    first_item = next(iter(data["items"].values()))
+                    if not isinstance(first_item, dict) or "raw_item_data" not in first_item:
                         log.info("Cache missing raw_item_data, rebuilding.")
                         data = None
             if data is None:
@@ -97,16 +111,25 @@ class SkinDatabase:
         
         if data is not None:
             if progress_callback: progress_callback("Loading cached database...")
+            self._ensure_vpks_loaded()  # catalog checks both halves of event teleport effects
             if self._load_from_json(data) and len(self.items) > 0 and len(self.heroes) > 0:
                 log.info("Database JSON loaded")
-                self._ensure_vpks_loaded()
-                self._ensure_items_game_in_cache()
+                if not self._ensure_items_game_in_cache():
+                    log.error("Current items_game.txt unavailable")
+                    return False
                 self._parse_localization()
                 self._parse_hero_models()
                 self._load_kinetic_modifiers()
                 self._build_dynamic_slot_map()
+                self._categorize_items()
                 self.resource_resolver = ResourceResolver(self.vpk_readers)
                 return True
+            # A corrupt record half-way through the JSON must not pollute the fresh parse.
+            self.items.clear()
+            self.heroes.clear()
+            self.localization.clear()
+            self.localization_en.clear()
+            self._cached_slot_map = None
             try: DATA_FILE.unlink()
             except OSError: pass
         if progress_callback: progress_callback("Parsing game files...")
@@ -116,9 +139,9 @@ class SkinDatabase:
         """size+mtime of the game's own paks: changes when Dota updates."""
         try:
             parts = []
-            for p in sorted(self.game_dir.glob("pak01_dir.vpk")):
+            for p in sorted(self.dota_path.glob("game/dota*/pak01_dir.vpk")):
                 st = p.stat()
-                parts.append(f"{p.name}:{st.st_size}:{int(st.st_mtime)}")
+                parts.append(f"{p.parent.name}/{p.name}:{st.st_size}:{st.st_mtime_ns}")
             return "|".join(parts)
         except OSError:
             return ""
@@ -141,34 +164,29 @@ class SkinDatabase:
             if reader.files: self.vpk_readers.append(reader)
         log.info(f"Loaded {len(self.vpk_readers)} VPK readers")
 
-    def _ensure_items_game_in_cache(self):
-        if (CACHE_DIR / "items_game.txt").exists(): return
+    def _ensure_items_game_in_cache(self, *, refresh=False) -> bool:
         self._ensure_vpks_loaded()
-        if not self.vpk_readers: return
+        cache = CACHE_DIR / "items_game.txt"
+        path = "scripts/items/items_game.txt"
         for reader in self.vpk_readers:
-            items_file = reader.find_file("items_game.txt")
-            if items_file:
-                reader.extract_file(items_file, CACHE_DIR / "items_game.txt")
-                return
+            entry = reader.files.get(path)
+            if entry is not None:
+                if not refresh and cache.is_file() and cache.stat().st_size == entry["length"] + len(entry["preload"]):
+                    with cache.open("rb") as src:
+                        crc = 0
+                        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                            crc = zlib.crc32(chunk, crc)
+                    if crc == entry["crc"]:
+                        return True
+                return reader.extract_file(path, cache)
+        return False
 
-    def _load_tokens(self, lang: str) -> Dict[str, str]:
-        """Tokens of resource/localization/dota_<lang>.txt (extracted once into the cache)."""
-        fname = f"dota_{lang}.txt"
-        cached = CACHE_DIR / fname
-        if not cached.exists():
-            for reader in self.vpk_readers:
-                hit = reader.find_file(fname)
-                if not hit:
-                    for fp in reader.files:
-                        if fp.endswith("/" + fname):
-                            hit = fp
-                            break
-                if hit:
-                    reader.extract_file(hit, cached)
-                    break
-        if not cached.exists():
+    def _load_tokens(self, lang: str, domain: str = "dota") -> Dict[str, str]:
+        """Read a Valve token dictionary from the current archive, including the item-specific table."""
+        path = f"resource/localization/{domain}_{lang}.txt"
+        raw = next((reader.extract_to_bytes(path) for reader in self.vpk_readers if path in reader.files), None)
+        if not raw:
             return {}
-        raw = cached.read_bytes()
         for enc in ("utf-8-sig", "utf-16"):
             try:
                 text = raw.decode(enc)
@@ -179,7 +197,7 @@ class SkinDatabase:
             text = raw.decode("utf-8", errors="ignore")
         data = KeyValueParser(text).parse()
         root = data.get("lang", data)
-        tokens = root.get("Tokens", {})
+        tokens = root.get("Tokens", {}) if isinstance(root, dict) else {}
         return {k: v for k, v in tokens.items() if isinstance(v, str)} if isinstance(tokens, dict) else {}
 
     def available_languages(self) -> List[str]:
@@ -199,11 +217,13 @@ class SkinDatabase:
         if not self.vpk_readers: return
         try:
             tokens = self._load_tokens("english")
+            tokens.update(self._load_tokens("english", "items"))
             # the ENGLISH tokens on their own: the web icon sources (the market, the wiki) are
             # English-only, so a localized name must never be sent there
             self.localization_en = dict(tokens)
             if self.item_language and self.item_language != "english":
                 over = self._load_tokens(self.item_language)
+                over.update(self._load_tokens(self.item_language, "items"))
                 tokens.update({k: v for k, v in over.items() if v})      # english stays as fallback
                 log.info("Overlaid %d '%s' tokens", len(over), self.item_language)
             self.localization.update(tokens)
@@ -211,7 +231,41 @@ class SkinDatabase:
         except Exception as e:
             log.error(f"Error parsing localization: {e}")
 
-    def _parse_hero_models(self):
+    def _retain_catalog_labels(self):
+        """Style names are already resolved. Cache only the tokens still queried at runtime."""
+        keys = {str((it.raw_item_data or {}).get("item_name", "")).lstrip("#") for it in self.items.values()}
+        keys.update(str(g.get("token", "")).lstrip("#") for g in self.kinetic_registry.values())
+        keys.update(k for k in self.localization_en if k.lower().startswith("loadoutslot_"))
+        self.localization = {k: v for k, v in self.localization.items() if k in keys}
+        self.localization_en = {k: v for k, v in self.localization_en.items() if k in keys}
+
+    def _load_slot_labels(self, root):
+        resolver = self.slot_resolver
+        resolver.read_slot_text(root)
+        needed = set(resolver.tokens.values())
+        # Item names can stay English while the UI switches language instantly.
+        # Read only short slot/ability labels, never tooltips or descriptions.
+        for code, language in (("en", "english"), ("ru", "russian")):
+            labels = {}
+            for source in ("dota", "abilities"):
+                if source == "dota" and code == "en" and self.localization_en:
+                    labels.update((k.lower(), v) for k, v in self.localization_en.items()
+                                  if k.lower().startswith("loadoutslot_"))
+                    continue
+                path = f"resource/localization/{source}_{language}.txt"
+                for reader in self.vpk_readers:
+                    if path not in reader.files:
+                        continue
+                    raw = reader.extract_to_bytes(path) or b""
+                    for key, text in re.findall(rb'^[ \t]*"((?:LoadoutSlot_|DOTA_Tooltip_ability_)\w+)"[ \t]+"([^"\r\n]+)"',
+                                                raw, re.I | re.M):
+                        key = key.decode("ascii").lower()
+                        if key in needed or key.startswith("loadoutslot_"):
+                            labels[key] = text.decode("utf-8", errors="replace")
+                    break
+            resolver.labels[code] = labels
+
+    def _parse_hero_models(self, root=None):
         """Extracts Model paths for each hero from npc_heroes.txt. A cache file that exists but
         reads into nothing (a broken extraction of an older run) is re-extracted, not trusted:
         an empty hero_models table quietly cost every hero its kinetic gems."""
@@ -232,8 +286,8 @@ class SkinDatabase:
         if not heroes_path.exists(): return
         
         try:
-            content = heroes_path.read_text(encoding="utf-8", errors="ignore")
-            root = self._merged_hero_root(content)
+            if root is None:
+                root = self._merged_hero_root(heroes_path.read_text(encoding="utf-8", errors="ignore"))
             if not root: return
 
             self.hero_models.clear()
@@ -244,13 +298,15 @@ class SkinDatabase:
                 if model:
                     self.hero_models[hero_name] = model.lower()
             log.info(f"Hero models parsed: {len(self.hero_models)}")
+            self._load_slot_labels(root)
         except Exception as e:
             log.error(f"Error parsing hero models: {e}")
 
     def _build_dynamic_slot_map(self):
         cached = getattr(self, "_cached_slot_map", None)
         if cached:                                        # saved with the database: no re-parse on every start
-            self.slot_resolver.hero_slots = {h: {s: list(ids) for s, ids in sl.items()} for h, sl in cached.items()}
+            self.slot_resolver.hero_slots = {h: {canonical_slot(s): list(ids) for s, ids in sl.items()}
+                                             for h, sl in cached.items()}
             self._cached_slot_map = None
             return
         # the items parse a moment earlier already produced this exact tree.
@@ -281,7 +337,14 @@ class SkinDatabase:
             self._asset_modifiers_table = data.get("asset_modifiers_table") or {}
             self._cached_slot_map = data.get("slot_map") or {}
             self.item_sets = data.get("item_sets") or {}
+            self.localization = data.get("labels") or {}
+            self.localization_en = data.get("labels_en") or self.localization.copy()
             for name, item_data in data.get("items", {}).items():
+                if (not isinstance(item_data.get("raw_item_data"), dict)
+                        or not isinstance(item_data.get("prefab"), str)
+                        or not isinstance(item_data.get("model_player"), str)):
+                    log.warning("Corrupt catalog record %s, refreshing from game data", name)
+                    return False
                 used_by = item_data.get("used_by_heroes", [])
                 used_by_hero = used_by[0] if isinstance(used_by, list) and used_by else (used_by if isinstance(used_by, str) else "")
                 used_by_all = list(used_by) if isinstance(used_by, list) else ([used_by] if used_by else [])
@@ -295,7 +358,7 @@ class SkinDatabase:
                         icons=sd.get("icons", []),
                         raw_data=sd.get("raw_data", {}),
                     ))
-                ability_overrides = []
+                ability_overrides: list[AbilityOverride] = []
                 for ao in item_data.get("ability_overrides", []):
                     ability_overrides.append(AbilityOverride(
                         ability_id=ao.get("ability_id", ""), icon=ao.get("icon", ""),
@@ -311,7 +374,7 @@ class SkinDatabase:
                     is_arcana=item_data.get("is_arcana", False), is_persona=item_data.get("is_persona", False),
                     is_immortal=item_data.get("is_immortal", False), is_bugged=item_data.get("is_bugged", False),
                     icon_path=item_data.get("icon_path", ""), particle_effect=item_data.get("particle_effect", ""),
-                    item_slot=item_data.get("item_slot", ""), item_type=item_data.get("item_type", ""),
+                    item_slot=canonical_slot(item_data.get("item_slot")), item_type=item_data.get("item_type", ""),
                     quality=item_data.get("quality", ""), category=item_data.get("category", ""),
                     slots=item_data.get("slots", []),
                     model_paths=item_data.get("model_paths", []),
@@ -341,13 +404,13 @@ class SkinDatabase:
                     raw_item_data=item_data.get("raw_item_data", {}),
                 )
             for hero_name, hero_data in data.get("heroes", {}).items():
+                if not isinstance(hero_data.get("items"), list):
+                    return False
                 self.heroes[hero_name] = {
                     "name": hero_name, "display_name": hero_data.get("display_name", hero_name),
                     "attribute": hero_data.get("attribute", ""), "items": hero_data.get("items", []),
                     "icon_path": hero_data.get("icon_path", ""),
                 }
-            self._categorize_items()
-            self._parse_bugged_items()
             log.info(f"Database loaded from JSON: {len(self.items)} items, {len(self.heroes)} heroes")
             return True
         except Exception as e:
@@ -359,26 +422,17 @@ class SkinDatabase:
             if progress_callback: progress_callback("Loading VPK files...")
             self._ensure_vpks_loaded()
             if not self.vpk_readers: return False
-            items_file = None
-            for reader in self.vpk_readers:
-                items_file = reader.find_file("items_game.txt")
-                if items_file: break
-            if not items_file:
-                for reader in self.vpk_readers:
-                    for fp in reader.files:
-                        if "items_game" in fp and fp.endswith(".txt"):
-                            items_file = fp; break
-                    if items_file: break
-            if not items_file: return False
-            for reader in self.vpk_readers:
-                if items_file.lower() in reader.files:
-                    reader.extract_file(items_file, CACHE_DIR / "items_game.txt")
-                    break
+            if not self._ensure_items_game_in_cache(refresh=True):
+                log.error("Cannot read scripts/items/items_game.txt from the game")
+                return False
             if progress_callback: progress_callback("Parsing localization...")
             self._parse_localization()          # BEFORE items: item and style names are resolved while parsing
             if progress_callback: progress_callback("Parsing items_game.txt...")
             content = (CACHE_DIR / "items_game.txt").read_text(encoding="utf-8", errors="ignore")
             self._parse_items_game(content)
+            if not self.items:
+                log.error("No valid items in the game data")
+                return False
             heroes_file = None
             for reader in self.vpk_readers:
                 heroes_file = reader.find_file("npc_heroes.txt")
@@ -386,26 +440,25 @@ class SkinDatabase:
             if heroes_file:
                 for reader in self.vpk_readers:
                     if heroes_file.lower() in reader.files:
-                        reader.extract_file(heroes_file, CACHE_DIR / "npc_heroes.txt")
+                        if not reader.extract_file(heroes_file, CACHE_DIR / "npc_heroes.txt"):
+                            return False
                         break
                 content = (CACHE_DIR / "npc_heroes.txt").read_text(encoding="utf-8", errors="ignore")
-                self._parse_heroes(content)
+                hero_root = self._parse_heroes(content)
             else:
+                hero_root = None
                 self._parse_heroes_from_items()
+            if not self.heroes:
+                log.error("No heroes in the game data")
+                return False
             if progress_callback: progress_callback("Parsing hero models...")
-            self._parse_hero_models()
+            self._parse_hero_models(hero_root)
             self._load_kinetic_modifiers()           # a Dota update invalidates them (game_sig)
-            if progress_callback: progress_callback("Parsing localization...")
-            self._parse_localization()
-            for name, item in self.items.items():
-                loc_token = item.raw_item_data.get("item_name", "") if item.raw_item_data else ""
-                if loc_token and loc_token.startswith("#"):
-                    localized = self.localization.get(loc_token[1:], "")
-                    if localized: item.localized_name = localized
             if progress_callback: progress_callback("Categorizing items...")
-            self._categorize_items()
-            self._parse_bugged_items()
             self._build_dynamic_slot_map()
+            self._categorize_items()
+            self._retain_catalog_labels()
+            self._items_game_data = None
             if progress_callback: progress_callback("Saving database cache...")
             if len(self.items) > 0 and len(self.heroes) > 0: self._save_json()
             self.resource_resolver = ResourceResolver(self.vpk_readers)
@@ -443,7 +496,7 @@ class SkinDatabase:
                 its = sv.get("items") if isinstance(sv, dict) else None
                 if isinstance(its, dict):
                     self.item_sets[str(sname)] = [str(k) for k in its]
-        self._asset_modifiers_table = root.get("asset_modifiers") if isinstance(root.get("asset_modifiers"), dict) else {}
+        self._asset_modifiers_table = root["asset_modifiers"] if isinstance(root.get("asset_modifiers"), dict) else {}
         items = root.get("items", {})
         if not isinstance(items, dict): return
         if not items:
@@ -487,19 +540,26 @@ class SkinDatabase:
                     item_data["item_slot"] = fb_slot
             
             prefab = item_data.get("prefab", "")
+            if not isinstance(prefab, str):
+                log.warning("Skipping malformed prefab in item %s", item_id)
+                continue
             prefab_lower = prefab.lower()
             
             if prefab_lower in ("base", "fountain"):
                 continue
                 
-            name = item_data.get("name", f"item_{item_id}")
+            name = item_data.get("name")
+            if not isinstance(name, str) or not name.strip():
+                # Keep the raw record for dependencies without offering an invented item name.
+                name = f"item_{item_id}"
+                item_data.setdefault("name", "")
             rarity = item_data.get("item_rarity", "") or item_data.get("rarity", "")
             if isinstance(rarity, str) and rarity.isdigit(): rarity = self.rarities.get(rarity, "")
             rarity_lower = str(rarity).lower()
             quality = item_data.get("item_quality", "") or item_data.get("quality", "")
             if isinstance(quality, str) and quality.isdigit(): quality = self.qualities.get(quality, "")
 
-            item_slot = item_data.get("item_slot", "")
+            item_slot = canonical_slot(item_data.get("item_slot"))
             slots = []
             if item_slot: slots.append(item_slot)
             am_data = item_data.get("asset_modifiers", {})
@@ -561,17 +621,8 @@ class SkinDatabase:
             portrait = item_data.get("portrait", "") or item_data.get("image_portrait", "")
             if portrait: icons["portrait"] = portrait
             
-            used_by = ""
-            used_by_all: List[str] = []
-            used_by_data = item_data.get("used_by_heroes", {})
-            if isinstance(used_by_data, dict):
-                for hero_name, val in used_by_data.items():
-                    if str(val) == "1":
-                        # keep every hero of the block (real multi-hero wearables exist: shared
-                        # mounts and companions), the first one stays the primary
-                        used_by_all.append(hero_name)
-                        if not used_by:
-                            used_by = hero_name
+            used_by_all = enabled_heroes(item_data)
+            used_by = used_by_all[0] if used_by_all else ""
                         
             model_player = item_data.get("model_player", "") or item_data.get("model", "")
             visuals = []
@@ -598,7 +649,8 @@ class SkinDatabase:
                     if not isinstance(ve, dict): continue
                     ve_type = ve.get("type", "")
                     for field_key, field_val in ve.items():
-                        if not field_val or field_key in ("type",): continue
+                        if not isinstance(field_val, str) or not field_val or field_key == "type":
+                            continue
                         if field_key in ("asset", "model_player", "model"):
                             visuals.append(field_val); model_paths.append(field_val)
                         elif field_key == "particle":
@@ -642,15 +694,10 @@ class SkinDatabase:
                             if prefab_lower == "weather": weather_particle_path = particle
                             
             style_defs = []
-            styles_data = item_data.get("styles", {})
-            if not (isinstance(styles_data, dict) and styles_data):
-                _vis = item_data.get("visuals", {})
-                styles_data = _vis.get("styles", {}) if isinstance(_vis, dict) else {}
-            if isinstance(styles_data, dict):
+            styles_data = style_blocks(item_data)
+            if styles_data:
                 for style_id_str, sd in styles_data.items():
-                    if not isinstance(sd, dict): continue
-                    try: style_id = int(style_id_str)
-                    except ValueError: continue
+                    style_id = int(style_id_str)
                     style_name = self._style_title(sd.get("name", ""), style_id)
                     style_model = sd.get("model_player", "")
                     style_asset = sd.get("asset", "")
@@ -722,7 +769,7 @@ class SkinDatabase:
                         mod_entry["icon"] = mod_icon; icons["ability"] = mod_icon
                     if mod_entry: asset_mods.append(mod_entry)
                     
-            ability_overrides = []
+            ability_overrides: list[AbilityOverride] = []
             if isinstance(am_data, dict):
                 for _, am in am_data.items():
                     if not isinstance(am, dict): continue
@@ -758,15 +805,21 @@ class SkinDatabase:
                         ve_ability = ve.get("ability", "") or ve.get("ability_id", "")
                         ve_asset = ve.get("asset", "") or ve.get("model_player", "")
                         ve_particle = ve.get("particle", "")
-                        if ve_type in ("ability_icon", "icon") and ve_ability:
+                        if ve_type == "ability_icon" and not ve_ability:
+                            # Current items_game stores ability -> replacement in asset -> modifier.
+                            ve_ability = ve_asset
+                            ve_asset = ve.get("modifier", "")
+                        if ve_type in ("ability_icon", "icon") and ve_ability and ve_asset:
                             override = None
                             for ao in ability_overrides:
                                 if ao.ability_id == ve_ability: override = ao; break
                             if not override:
                                 override = AbilityOverride(ability_id=ve_ability)
                                 ability_overrides.append(override)
-                            override.icon = ve_asset
-                            if ve_asset: icons["ability"] = ve_asset
+                            # Prefer the base style when several variants are declared.
+                            if not override.icon or str(ve.get("style", "0")) == "0":
+                                override.icon = ve_asset
+                                icons["ability"] = ve_asset
                         elif ve_type == "ability_particle" and ve_ability:
                             override = None
                             for ao in ability_overrides:
@@ -822,8 +875,8 @@ class SkinDatabase:
             def_index = item_data.get("def_index", str(item_id))
             class_name = item_data.get("class", "")
             internal_name = name
-            loc_token = item_data.get("item_name", "") or name
-            localized_name = self.localization.get(loc_token[1:] if loc_token.startswith("#") else loc_token, "") or name
+            loc_token = str(item_data.get("item_name", "") or name)
+            localized_name = display_label(self.localization.get(loc_token.lstrip("#"), ""), name)
             
             model_paths = list(dict.fromkeys(model_paths))
             material_paths = list(dict.fromkeys(material_paths))
@@ -874,7 +927,8 @@ class SkinDatabase:
             loc = self.localization.get(raw, "")
             if loc:
                 return loc
-        return f"Style {int(style_id) + 1}"
+        prefix = "Стиль" if self.item_language == "russian" else "Style"
+        return f"{prefix} {int(style_id) + 1}"
 
     def _merged_hero_root(self, content: str) -> dict:
         """
@@ -965,6 +1019,8 @@ class SkinDatabase:
                     if hero in self.heroes:
                         self.heroes[hero]["items"].append(name)
 
+        return root
+
     # ------------------------------------------------------------------ category engine
     # Rules are matched against the prefab-resolved item: prefab tokens, item_slot, item_type_name and name.
     # Known real values (taken from community patcher data): towers `diretowers`/`radianttowers`, creeps `direcreeps`,
@@ -974,8 +1030,8 @@ class SkinDatabase:
     CATEGORY_GROUPS = [
         ("world", ["weather", "terrain", "shaders"]),
         ("units", ["towers", "creeps", "ancients", "roshan", "tormentor"]),
-        ("items", ["wards", "couriers", "courier_effects", "emblems"]),
-        ("effects", ["head_effects", "teleport_effects", "blink_effects", "death_effects", "streak", "multikill_banners"]),
+        ("items", ["wards", "couriers", "courier_effects", "pets", "emblems"]),
+        ("effects", ["head_effects", "teleport_effects", "team_teleports", "blink_effects", "death_effects", "streak", "multikill_banners"]),
         ("interface", ["hud", "cursors", "loadings", "versus"]),
         ("sound", ["music", "mega_kills", "announcers"]),
     ]
@@ -1037,7 +1093,6 @@ class SkinDatabase:
                              "unlock", "subscription", "league", "pass", "ticket", "tip",
                              "fan_item", "ability_icon", "bundle", "tool")
     _WORDS = re.compile(r"[^a-z0-9]+")
-    _INTERNAL_TEST = re.compile(r"^test(_|\s*\d|$|\s+item\b)")
     # Slots whose items are catalog entries by their slot alone: the wearable TYPE of such an item
     # may carry a word of the block list ("League Courier", "Compendium Courier") without making it a tool
     CATALOG_SLOTS = frozenset({"courier", "ward", "loading_screen", "hud_skin", "cursor_pack", "music", "weather",
@@ -1052,8 +1107,6 @@ class SkinDatabase:
             if any((t in words) if "_" not in t else (t in v) for t in cls.NOT_A_SKIN):
                 return True
         return False
-
-    EMBLEM_JUNK = re.compile(r"ambient fx|\bbp\b \d{4}|battle pass", re.I)
 
     # modifier `type`s / resource extensions that identify a category regardless of how Valve named the prefab
     MODIFIER_HINTS = [("music", ("music", "soundtrack")),
@@ -1130,8 +1183,7 @@ class SkinDatabase:
 
     @staticmethod
     def _is_hero_bound(raw: dict) -> bool:
-        ub = raw.get("used_by_heroes")
-        return isinstance(ub, dict) and 0 < len(ub) <= 5
+        return 0 < len(enabled_heroes(raw)) <= 5
 
     @staticmethod
     def _persona_like(raw: dict, prefab: str, slot: str) -> bool:
@@ -1178,18 +1230,60 @@ class SkinDatabase:
             self._music_ids = ids
         return self._music_ids
 
+    def _team_teleport(self, raw) -> Optional[dict]:
+        """Only paired event effects. Compendium tools with unrelated rewards are excluded."""
+        visuals = raw.get("visuals")
+        if not isinstance(visuals, dict) or len(visuals) != 2 or raw.get("used_by_heroes"):
+            return None
+        phases = set()
+        variants = set()
+        corrected = {}
+        for key, mod in visuals.items():
+            if not isinstance(mod, dict) or mod.get("type") != "particle" or mod.get("criteria"):
+                return None
+            src = str(mod.get("asset", ""))
+            match = re.fullmatch(r"particles/items2_fx/teleport_(start|end)\.vpcf", src)
+            dest = str(mod.get("modifier", ""))
+            if not match or not dest.startswith(("particles/econ/events/", "particles/events/")):
+                return None
+            phase = match[1]
+            if phase == "end" and "/ti6_teams/teleport_start_" in dest:
+                # The two TI6 faction entries point at the start twice. Require the matching end particle.
+                dest = dest.replace("/teleport_start_", "/teleport_end_")
+            if f"/teleport_{phase}_" not in dest or not dest.endswith(".vpcf"):
+                return None
+            if not all(any(p + "_c" in reader.files for reader in self.vpk_readers) for p in (src, dest)):
+                return None
+            phases.add(phase)
+            variants.add(dest.replace(f"teleport_{phase}_", "teleport_"))
+            corrected[key] = dict(mod, modifier=dest)
+        return corrected if phases == {"start", "end"} and len(variants) == 1 else None
+
     def category_of(self, item: SkinItem) -> Optional[str]:
         raw = item.raw_item_data or {}
         prefabs = [p for p in str(item.prefab).lower().split() if p not in ("wearable", "default_item")]
         slot = str(item.item_slot or "").lower()
+        if prefabs == ["tool"] and slot == "none" and self._team_teleport(raw):
+            return "team_teleports"
         typ = str(raw.get("item_type_name", "")).lower().replace("#dota_wearabletype_", "")
         if self._skin_blocked(prefabs + ([] if slot in self.CATALOG_SLOTS else [typ])):
             return None                         # a treasure chest / bundle / key is not a skin, whatever its name says
-        name_lower = f"{item.name} {item.localized_name or ''}".lower()
+        if slot == "pet_effigy":
+            # An effigy of a hero is static. A pet supplies a separate model and follows its owner.
+            visuals = raw.get("visuals")
+            if isinstance(visuals, dict) and any(isinstance(v, dict) and v.get("type") == "pet"
+                                                 and v.get("asset") for v in visuals.values()):
+                return "pets"
+            return None
+        # Localized captions are not classification evidence. A translated name
+        # must not turn a regular announcer or wearable into a different pack.
+        name_lower = item.name.lower()
         field = {"prefab": prefabs, "slot": [slot], "type": [typ],
                  "any": prefabs + [slot, typ], "name": [name_lower]}
         for cat, fld, mode, tokens in self.CATEGORY_RULES:
             if self._rule_hit(field[fld], mode, tokens):
+                if cat == "emblems" and self._is_hero_bound(raw):
+                    return None
                 return cat
         # data-driven fallback: what the item's modifiers / files really are
         vis = raw.get("visuals", {}) if isinstance(raw.get("visuals", {}), dict) else {}
@@ -1236,36 +1330,102 @@ class SkinDatabase:
             out.append(node)
         return out
 
+    def _alias(self, old: SkinItem, target: SkinItem, reason: str) -> None:
+        """Keep old item keys readable for selections, favourites and search."""
+        self.catalog_aliases[old.name] = target.name
+        self.filter_reasons[old.name] = reason
+        names = self.catalog_search_aliases.setdefault(target.name, [])
+        for label in (old.name, old.localized_name):
+            if label and label not in names:
+                names.append(label)
+
+    def _index_hero_choices(self):
+        """One source of truth for hero cards, counters, the showcase and the CLI."""
+        visible = {name for category, group in self.categories.items() if category != "gems" for name in group}
+        self._hero_picks.clear()
+        for hero, data in self.heroes.items():
+            picks = self._hero_picks[hero] = []
+            for name in data["items"]:
+                item = self.items.get(name)
+                if (not item or name in self.filter_reasons or name in self._catalog_names
+                        or hero not in self._item_heroes(item)):
+                    continue
+                if self._is_taunt(item) or self._not_a_skin(item):
+                    continue
+                slot = self.resolve_slot(hero, item.item_slot)
+                if not (item.is_arcana or item.is_persona):
+                    if (not slot or slot in NON_LOADOUT_SLOTS or slot in {"none", "null"}
+                            or not (slot in self.slot_resolver.hero_slots.get(hero, {})
+                                    or looks_like_loadout_slot(slot))):
+                        continue
+                picks.append(item)
+                visible.add(name)
+        self.visible_count = len(visible)
+
     def _categorize_items(self):
-        self.categories: Dict[str, Dict[str, SkinItem]] = {c: {} for _, cs in self.CATEGORY_GROUPS for c in cs}
-        self.categories["gems"] = {}                    # not a catalog tab: offered on the hero page
-        self._catalog_names_cache = None                # rebuilt lazily, from the new categories
-        self.taunts.clear(); self.bugged_items.clear()
-        real = [i for i in self.items.values() if "default_item" not in i.prefab.split() and not i.name.lower().startswith("default")]
-        named = sum(1 for i in real if i.localized_name not in ("", i.name))
-        self._loc_ok = bool(real) and named >= 0.5 * len(real)      # only trust the filter when localization really loaded
+        self.categories = {c: {} for _, cs in self.CATEGORY_GROUPS for c in cs}
+        self.categories["gems"] = {}                    # internal registry, not a catalog tab
+        self._catalog_names_cache = None
+        self.teleport_labels = {}
+        teleport_pairs = {}
+        screens = {}
+        self.filter_reasons.clear()
+        self.catalog_aliases.clear()
+        self.catalog_search_aliases.clear()
+        self.__dict__.pop("_showcase_pool", None)
+        self.taunts.clear()
+        self.bugged_items.clear()
 
         for name, item in self.items.items():
             raw = item.raw_item_data or {}
-            prefab = item.prefab.lower().strip()
-            slot = item.item_slot.lower().strip()
-            if prefab in ("base", "fountain") or slot in ("base", "fountain") or "fountain" in prefab:
+            if raw.get("courier_wearable") and not raw.get("image_inventory"):
+                item.icon_path = ""
+            if item.is_bugged:
+                self.bugged_items[name] = item
+            reason = hidden_reason(item, self.slot_resolver.hidden_slots)
+            if reason:
+                self.filter_reasons[name] = reason
                 continue
-            if prefab == "taunt" or slot == "taunt":
+            if self._is_taunt(item):
                 self.taunts[name] = item
                 continue
-            if str(raw.get("baseitem", "")) == "1" or self.is_system_item(item, strict=False):
-                continue                                   # defaults are override TARGETS, never choices
             cat = self.category_of(item)
-            if cat == "emblems" and (self._is_hero_bound(raw) or self.EMBLEM_JUNK.search(f"{item.name} {item.localized_name}")):
-                cat = None                       # "Arc Warden BP 2021 Ambient Fx" and other hero ambients are not emblems
-            if cat:
-                hero_bound = self._is_hero_bound(raw) and cat not in self.HERO_AGNOSTIC
-                if not hero_bound:
-                    self.categories[cat][name] = item
+            if not cat:
                 continue
-            if item.is_bugged and prefab != "default_item":
-                self.bugged_items[name] = item
+            if cat == "gems":
+                # Socket metadata can name a hero and slot (Invoker's Magus Apex Hair)
+                # but is never a wearable. Preserve the registry for gem lookup.
+                self.categories[cat][name] = item
+                self.filter_reasons[name] = "socket_component"
+                continue
+            if cat == "loadings":
+                # Some screens still carry a hero and slot copied from a set.
+                # A single loading-screen modifier describes their entire payload.
+                key = loading_screen_key(item)
+                if key:
+                    screens.setdefault(key, []).append(item)
+                    continue
+            if cat not in self.HERO_AGNOSTIC and self._is_hero_bound(raw):
+                continue
+            if cat == "team_teleports":
+                pair = tuple(sorted(v["modifier"] for v in self._team_teleport(raw).values()))
+                label = name.removeprefix("In-Game Effects ")
+                if pair in teleport_pairs:
+                    primary = teleport_pairs[pair]
+                    self.teleport_labels[primary.name] += " / " + label
+                    self._alias(item, primary, "duplicate_teleport")
+                    continue
+                teleport_pairs[pair] = item
+                self.teleport_labels[name] = label
+            self.categories[cat][name] = item
+
+        for variants in screens.values():
+            primary = min(variants, key=loading_screen_rank)
+            self.categories["loadings"][primary.name] = primary
+            for other in variants:
+                if other is not primary:
+                    self._alias(other, primary, "duplicate_loading_screen")
+        self._index_hero_choices()
         c = self.categories
         # legacy views other modules still read
         self.wards, self.couriers = c["wards"], c["couriers"]
@@ -1501,6 +1661,8 @@ class SkinDatabase:
                         found.add(mod)
                 for mod in found:
                     gkey = mods_to_key.get(mod.lower())
+                    if gkey is None:
+                        continue
                     slot = out.setdefault(gkey, {})
                     for hero in heroes:
                         lst = slot.setdefault(hero, [])
@@ -1633,7 +1795,7 @@ class SkinDatabase:
         path) or the hero's own items change with that gem's word; a taunt-only gem never is.
         """
         if not hasattr(self, "_gem_support"):
-            self._gem_support = {}
+            self._gem_support: dict[tuple[str, str, str], bool] = {}
         out = []
         for g in self.categories.get("gems", {}).values():
             if self._is_taunt_gem_item(g):
@@ -1677,10 +1839,6 @@ class SkinDatabase:
             return self.bugged_items
         return getattr(self, "categories", {}).get(cat, {})
 
-    def _parse_bugged_items(self):
-        for name, item in self.items.items():
-            if item.is_bugged: self.bugged_items[name] = item
-
     def _save_json(self):
         database = {
             "meta": {"item_language": self.item_language, "game_sig": self._game_signature(), "generated": datetime.now().isoformat(), "total_items": len(self.items), "total_heroes": len(self.heroes), "version": APP_VERSION, "cache_format": CACHE_FORMAT},
@@ -1688,6 +1846,8 @@ class SkinDatabase:
             "asset_modifiers_table": getattr(self, "_asset_modifiers_table", None) or {},
             "item_sets": getattr(self, "item_sets", None) or {},
             "slot_map": self.slot_resolver.hero_slots,
+            "labels": self.localization,
+            "labels_en": self.localization_en if self.item_language != "english" else {},
         }
         for name, item in self.items.items():
             database["items"][name] = {
@@ -1741,25 +1901,7 @@ class SkinDatabase:
             log.info(f"Database saved: {DATA_FILE}")
 
     def get_hero_skins(self, hero_name: str) -> List[SkinItem]:
-        EXCLUDED_PREFABS = {"default_item", "loading_screen", "bundle", "taunt", "base", "fountain"}
-        EXCLUDED_SLOTS = {"taunt", "courier", "ward", "weather", "terrain", "music",
-                           "tower_skin", "announcer", "kill_streak"}
-        if hero_name not in self.heroes:
-            return []
-        skins = []
-        for item_name in self.heroes[hero_name]["items"]:
-            item = self.items.get(item_name)
-            if not item:
-                continue
-            if item.prefab.lower() in EXCLUDED_PREFABS:
-                continue
-            if item.item_slot.lower() in EXCLUDED_SLOTS:
-                continue
-            skins.append(item)
-        return skins
-
-    HIDDEN_PREFABS = {"default_item", "bundle", "base", "fountain"}
-    categories: Dict[str, Dict[str, "SkinItem"]] = {}
+        return self._hero_picks.get(hero_name, []).copy()
 
     @property
     def _catalog_names(self) -> frozenset:
@@ -1772,56 +1914,36 @@ class SkinDatabase:
         return cached
 
     def is_system_item(self, item: SkinItem, strict: bool = True) -> bool:
-        """Internal / placeholder entries that must never be offered as skins (raw names, defaults, bundles ...).
-        strict=False (catalog categories) does NOT hide items just because their name is missing in the localization:
-        many real music packs / HUDs / cursors have no token, and hiding them made categories look nearly empty."""
-        prefab = set(item.prefab.lower().split())
-        if prefab & self.HIDDEN_PREFABS:
-            return True
-        if strict and getattr(self, "_loc_ok", False) and item.localized_name in ("", item.name):
-            return True            # no real localized name -> internal entry
-        n = item.name.lower()
-        # "Test of the Basilisk Lord" is a real set: only Valve's own test entries are internal
-        return n.startswith(("default ", "default_", "npc_dota", "deprecated", "unused")) or bool(self._INTERNAL_TEST.match(n))
+        """The old strict argument is kept for callers. Language and missing artwork never hide a pick."""
+        return item.name in self.filter_reasons or bool(hidden_reason(item, self.slot_resolver.hidden_slots))
 
-    def get_hero_catalog(self, hero_name: str) -> dict:
+    def get_hero_catalog(self, hero_name: str, language: str = "en", *, include_socket_gems=True) -> dict:
         """
         Everything for one hero, grouped by what it IS (never by name fragments):
           slots     -> ordered [{slot, title, items}]: the hero's default-item slots PLUS every real loadout slot
                        that has cosmetics (so a hero with only an offhand default still shows "weapon")
           arcanas / personas / taunts -> [items]
         """
-        out = {"slots": [], "arcanas": [], "personas": [], "taunts": [], "gems": [], "kinetics": []}
+        out: dict[str, list] = {"slots": [], "arcanas": [], "personas": [], "taunts": [], "gems": [], "kinetics": []}
         hero = self.heroes.get(hero_name)
         if not hero:
             return out
-        by_slot: Dict[str, list] = {s: [] for s in self.slot_resolver.loadout_slots(hero_name)}
-        catalog_names = self._catalog_names
-        for item_name in hero["items"]:
-            item = self.items.get(item_name)
-            if not item or self.is_system_item(item):
-                continue
-            if item_name in catalog_names:
-                continue                       # catalog items (effects, statues, emblems ...) are not hero cosmetics
-            slot = (item.item_slot or "").strip()
-            if self._is_taunt(item) or self._not_a_skin(item):
-                continue                       # taunts only play when one is already equipped; chests/tools are no skins
+        by_slot: Dict[str, list] = {}
+        for item in self._hero_picks.get(hero_name, ()):
             if item.is_persona:
-                out["personas"].append(item)    # a persona is a persona even with no slot of its own
-            elif item.is_arcana and (item.icon_path or self.sibling_icon(item)):
-                out["arcanas"].append(item)    # an arcana is an arcana even with no slot of its own:
-                # any of the game's icon fields (or the same-name twin) counts as a real arcana
-            elif not slot or slot.lower() in ("none", "null"):
-                continue                       # tools, chests, style unlocks ... have no slot: they are not cosmetics
-            elif slot in by_slot:
-                by_slot[slot].append(item)
-            elif slot and looks_like_loadout_slot(slot):
-                by_slot.setdefault(slot, []).append(item)   # a real loadout slot without a default yet (persona parts,
-                # numbered ability effects, hero effigies ...) gets its own group instead of vanishing
+                out["personas"].append(item)
+            elif item.is_arcana:
+                out["arcanas"].append(item)
+            else:
+                slot = self.resolve_slot(hero_name, item.item_slot)
+                if slot:
+                    by_slot.setdefault(slot, []).append(item)
         for slot in sorted(by_slot, key=slot_sort_key):
             if by_slot[slot]:
-                out["slots"].append({"slot": slot, "title": slot_title(slot), "items": by_slot[slot]})
-        out["gems"] = self.get_hero_gems(hero_name)
+                out["slots"].append({"slot": slot, "title": self.slot_resolver.title(hero_name, slot, language),
+                                     "items": by_slot[slot]})
+        if include_socket_gems:
+            out["gems"] = self.get_hero_gems(hero_name)
         # instant answer, never the multi-MB model read on the window thread: the model's
         # own gems arrive later via bridge.kineticsReady (the worker reads one model per
         # OPENED hero, off the window thread)
@@ -1835,21 +1957,15 @@ class SkinDatabase:
         wards, loading screens, gems, music and the rest of the side content are NOT skins
         and never make it in.
         """
-        out: List[SkinItem] = []
-        for item in self.items.values():
-            if not item.used_by_hero or self.is_system_item(item):
-                continue
-            top = (item.is_arcana or item.is_persona
-                   or str(item.rarity).lower().replace("rarity_", "") in ("immortal", "legendary", "ancient"))
-            if not top:
-                continue
-            if self._is_taunt(item) or self._not_a_skin(item):
-                continue
-            slot = str(item.item_slot or "").lower()
-            if slot in NON_LOADOUT_SLOTS or (not slot and not (item.is_arcana or item.is_persona)):
-                continue                     # couriers, wards, music, screens ... are no skins
-            out.append(item)
-        return out
+        if hasattr(self, "_showcase_pool"):
+            return self._showcase_pool.copy()
+        picks = {it.name: it for group in self._hero_picks.values() for it in group}
+        self._showcase_pool = [
+            item for item in picks.values()
+            if item.is_arcana or item.is_persona or
+            item.rarity.lower().removeprefix("rarity_") in ("immortal", "legendary", "ancient")
+        ]
+        return self._showcase_pool.copy()
 
     def get_item(self, item_name: str) -> Optional[SkinItem]:
         return self.items.get(item_name)
@@ -1860,6 +1976,6 @@ class SkinDatabase:
     def get_hero_slots(self, hero_name: str) -> Dict[str, str]:
         return self.slot_resolver.get_hero_slots(hero_name)
 
-    def get_arcana_base_slot(self, hero_name: str, item_data: dict = None) -> str:
+    def get_arcana_base_slot(self, hero_name: str, item_data: Optional[dict] = None) -> str:
         return self.slot_resolver.get_arcana_base_slot(hero_name, item_data)
 

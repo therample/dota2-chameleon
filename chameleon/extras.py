@@ -208,12 +208,8 @@ class BackgroundVPKBuilder:
             from PySide6.QtGui import QImage
             from PySide6.QtCore import Qt
         except Exception:
-            try:
-                from PyQt5.QtGui import QImage
-                from PyQt5.QtCore import Qt
-            except Exception:
-                self.last_error = "the picture could not be read (Qt is missing)"
-                return None
+            self.last_error = "the picture could not be read (PySide6 is missing)"
+            return None
         img = QImage(str(src))
         if img.isNull():
             self.last_error = "this picture cannot be read"
@@ -235,7 +231,7 @@ class BackgroundVPKBuilder:
                              Qt.TransformationMode.SmoothTransformation)
         out = self.cache / "converted" / (hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:16] + ".png")
         out.parent.mkdir(parents=True, exist_ok=True)
-        if not img.save(str(out), "PNG"):
+        if not img.save(str(out)):
             self.last_error = "the picture could not be saved"
             return None
         return out

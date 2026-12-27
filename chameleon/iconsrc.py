@@ -6,6 +6,30 @@ from .vtex import decode_vtex_c
 
 _STRIP_PREFIXES = ("s2r://", "panorama://", "file://")
 
+_EXACT_ONLY = {
+    "econ/items/wards/dark_carnival_ward/dark_carnival_ward",
+    "econ/items/pudge_cute/pudgette_arms/pudgette_arms",
+    "econ/items/phantom_assassin/armor_reprisal_weapon/armor_reprisal_weapon",
+}
+
+
+def missing_item_art(path, readers):
+    """Recheck the real path on every game update, never substitute another item."""
+    return (_clean(path) in _EXACT_ONLY and
+            not any(c in reader.files for c in candidates_from_inventory_path(path) for reader in readers))
+
+
+def attribute_icons(readers):
+    """The four 45px textures used in the Dota hero picker."""
+    source = IconSource(readers)
+    icons = {}
+    for key, name in (("str", "strength"), ("agi", "agility"), ("int", "intelligence"), ("uni", "all")):
+        path = f"panorama/images/primary_attribute_icons/primary_attribute_icon_{name}_psd.vtex_c"
+        image = source._decode(path)
+        if not looks_like_stub(image):
+            icons[key] = image
+    return icons
+
 
 def _clean(path: str) -> str:
     p = (path or "").replace("\\", "/").strip().lower()
@@ -17,7 +41,7 @@ def _clean(path: str) -> str:
         p = p[len("panorama/images/"):]
     elif p.startswith("images/"):
         p = p[len("images/"):]
-    for suf in (".vtex_c", "_png.png", "_jpg.jpg", ".png", ".jpg", ".vtex", "_png", "_jpg"):
+    for suf in ("_png.vtex_c", "_jpg.vtex_c", ".vtex_c", "_png.png", "_jpg.jpg", ".png", ".jpg", ".vtex", "_png", "_jpg"):
         if p.endswith(suf):
             p = p[:-len(suf)]
             break
@@ -110,7 +134,7 @@ def choose_icon_path(raw: dict, mode: str, fallback: str = "") -> str:
 class IconSource:
     def __init__(self, readers):
         self.readers = readers
-        self._by_basename: Optional[Dict[str, str]] = None
+        self._by_basename: Optional[Dict[str, List[Tuple[str, str]]]] = None
 
     def _find(self, path: str):
         for r in self.readers:
@@ -152,13 +176,11 @@ class IconSource:
         tried = candidates_from_inventory_path(icon_path)
         found = [c for c in tried if any(c in r.files for r in self.readers)]
         out = {"icon_path": base, "tried": tried, "exist": found, "used": "", "how": "", "decodes": False}
-        for how, pick in (("exact", found[0] if found else ""), ("same folder", self._same_folder_pick(base) if base and "/" in base else ""),
-                          ("same file name", self._stem_pick(base) if base else "")):
-            if pick:
-                out["used"], out["how"] = pick, how
-                out["decodes"] = bool(self._decode(pick, False))
-                if out["decodes"]:
-                    break
+        for how, pick in self._paths(found, base):
+            out["used"], out["how"] = pick, how
+            out["decodes"] = not looks_like_stub(self._decode(pick))
+            if out["decodes"]:
+                break
         return out
 
     def _same_folder_pick(self, base: str) -> Optional[str]:
@@ -192,24 +214,28 @@ class IconSource:
             return raw
         return decode_vtex_c(raw)
 
-    def load(self, candidates: List[str], folder_base: str = "") -> Optional[bytes]:
+    def _paths(self, candidates, folder_base):
         for c in candidates:
-            png = self._decode(c)
-            if png:
-                return png
+            yield "exact", c
+        if "/" not in folder_base or folder_base in _EXACT_ONLY:
+            return
         folders = [folder_base]
         if folder_base.startswith("econ/items/"):        # the newer copy of the same folder
             folders.append("econ/items_v2/" + folder_base[len("econ/items/"):])
         for base in folders:
-            if base and "/" in base:
-                hit = self._same_folder_pick(base)
-                if hit:
-                    png = self._decode(hit)
-                    if png:
-                        return png
-        hit = self._stem_pick(folder_base) if folder_base and "/" in folder_base else None
-        png = self._decode(hit) if hit else None
-        return None if looks_like_stub(png) else png
+            hit = self._same_folder_pick(base)
+            if hit:
+                yield "same folder", hit
+        hit = self._stem_pick(folder_base)
+        if hit:
+            yield "same file name", hit
+
+    def load(self, candidates: List[str], folder_base: str = "") -> Optional[bytes]:
+        for _, path in self._paths(candidates, folder_base):
+            png = self._decode(path)
+            if not looks_like_stub(png):
+                return png
+        return None
 
     def item_icon(self, icon_path: str, item_short: str = "", reject_cast: bool = False) -> Optional[bytes]:
         base = _clean(icon_path)

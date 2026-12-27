@@ -26,7 +26,7 @@ Rgb = Tuple[float, float, float]
 # colouring is offered ONLY where the game really reads a gem's colour - Terrorblade and
 # Techies (their arcanas and Terrorblade's gem-coloured immortals). Every other hero's set (the
 # Razor crest among them) is gone from here, and with it from the palette and the build.
-RECOLOR_SETS = {
+RECOLOR_SETS: dict[str, dict] = {
     "terrorblade-arcana": {
         "name": "Fractal Horns of Inner Abysm", "gem": (255, 60, 40),
         "own": ["particles/econ/items/terrorblade/terrorblade_horns_arcana/"],
@@ -59,7 +59,7 @@ RECOLOR_SETS = {
 # item-gated animations set free), the hero's ambient particle taken from the arcana's version
 # with the arcana's own particles hung on it as children, the arcana's portraits and ability
 # icons under the plain ones' names, and its versions of other items' particles.
-ARCANA_SETS = {
+ARCANA_SETS: dict[str, dict] = {
     "terrorblade-arcana": {
         "recolor": "terrorblade-arcana",
         "models": {
@@ -242,7 +242,8 @@ def _range(kv: KV3Block, t: _Tint) -> Optional[Rgb]:
         return None
     lo = [num_of(kv, x) for x in t.lo] if t.lo is not None else [0.0, 0.0, 0.0]
     hi = [num_of(kv, x) for x in t.hi]
-    return (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+    span = [x - y for x, y in zip(hi[:3], lo[:3]) if x is not None and y is not None]
+    return (span[0], span[1], span[2]) if len(span) == 3 else None
 
 
 def bake_tint(kv: KV3Block, tints: List[_Tint], target: Rgb) -> Tuple[int, int]:
@@ -263,8 +264,9 @@ def bake_tint(kv: KV3Block, tints: List[_Tint], target: Rgb) -> Tuple[int, int]:
             continue
         rgb = [kv.read_cell(cells[c]) for c in range(3)]
         for t, span in zip(ordered, spans):
+            assert span is not None  # checked above
             rgb = [target[c] * span[c] * (rgb[c] / 255.0 if t.scale else 1.0) for c in range(3)]
-        for c, v in enumerate(_fit(tuple(rgb))):
+        for c, v in enumerate(_fit((rgb[0], rgb[1], rgb[2]))):
             kv.write_cell(cells[c], v)
         changed += 1
     return changed, skipped
@@ -278,7 +280,7 @@ def retarget(kv: KV3Block, tints: List[_Tint], gem: Rgb, target: Rgb) -> Tuple[i
         cells = [x.cell for x in t.hi] if t.hi is not None else None
         ok = (_range(kv, t) is not None and cells is not None
               and len([c for c in cells if c is not None]) == len(t.hi))
-        if not ok:
+        if not ok or cells is None:
             skipped += 1
             continue
         for c in range(3):
@@ -484,7 +486,7 @@ def _ntro_expressions(f: bytes):
     return out
 
 
-def _ntro_structs(f: bytes, ntro_at: int) -> Dict[str, Tuple[int, Dict[str, int], int]]:
+def _ntro_structs(f: bytes, ntro_at: int) -> Dict[str, Tuple[int, Dict[str, int]]]:
     lst = ntro_at + 4 + _u32(f, ntro_at + 4)
     by_id = {}
     order = []
@@ -949,14 +951,14 @@ def with_children(file: bytes, children: List[dict]) -> bytes:
             driver.set("m_iControlPoint", _int32(k))
             am = like.get("m_attachmentName")
             driver.set("m_attachmentName", _str_node(attachment, am))
-            _first_drivers(kv.root).append(driver)
-            pre = kv.root.get("m_PreEmissionOperators")
-            ops = pre.items
+            drivers.append(driver)
             if spread is not None:
                 ops[spread].set("m_nNumControlPoints", _int32(k + 1))
         kids = kv.root.get("m_Children")
         copy = _obj_node([(k2, v) for k2, v in first.members])
         copy.set("m_ChildRef", _str_node(child["path"], reference))
+        if kids is None:
+            raise KV3Error("arcana: missing child array")
         kids.items.append(copy)
     paths = [c["path"] for c in children]
     return _finish(file, kv, paths)
@@ -998,7 +1000,7 @@ def with_child_at(file: bytes, child: str, attachment: str) -> bytes:
         raise KV3Error("arcana: the host binds no control point to an attachment")
     pre = kv.root.get("m_PreEmissionOperators")
     has_pre = pre is not None and pre.kind == "array"
-    ops = [o for o in (pre.items if has_pre else []) if o.kind == "object"]
+    ops = [o for o in (pre.items if pre is not None and has_pre else []) if o.kind == "object"]
     if any(_class_of(o) == "C_OP_SetParentControlPointsToChildCP" for o in ops):
         raise KV3Error("arcana: the host already hands its children points")
     # a point nobody uses: the host's own operators may place points it never binds
@@ -1006,15 +1008,17 @@ def with_child_at(file: bytes, child: str, attachment: str) -> bytes:
     driver = _obj_node([(k2, v) for k2, v in like.members])
     driver.set("m_iControlPoint", _int32(point))
     driver.set("m_attachmentName", _str_node(attachment, like.get("m_attachmentName")))
-    _first_drivers(kv.root).append(driver)
+    drivers.append(driver)
     copy = _obj_node([(k2, v) for k2, v in first.members])
     copy.set("m_ChildRef", _str_node(child, first.get("m_ChildRef")))
     lst = kv.root.get("m_Children")
+    if lst is None:
+        raise KV3Error("arcana: missing child array")
     lst.items.insert(0, copy)
     hand = _obj_node([("_class", _str_node("C_OP_SetParentControlPointsToChildCP")),
                       ("m_nNumControlPoints", _int32(1)),
                       ("m_nFirstSourcePoint", _int32(point))])
-    if has_pre:
+    if pre is not None and has_pre:
         pre.items.append(hand)
     else:
         shape = _list_node([hand])

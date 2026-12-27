@@ -33,7 +33,7 @@ VSZ = (32, 48, 72, 96)                      # the pixel sizes of _vsz0.._vsz3
 
 
 # ------------------------------------------------------------------ the binary formats
-def rgba_from_bmp(data: bytes) -> Optional[Tuple[int, int, List[List[int]]]]:
+def rgba_from_bmp(data: bytes) -> Optional[Tuple[int, int, List[List[List[int]]]]]:
     """A 24/32-bit BMP (top-down or bottom-up) as rows of [r, g, b, a]. An all-zero alpha means opaque."""
     if len(data) < 54 or data[:2] != b"BM":
         return None
@@ -66,7 +66,7 @@ def rgba_from_bmp(data: bytes) -> Optional[Tuple[int, int, List[List[int]]]]:
     return w, h, rows
 
 
-def bmp_from_rgba(rgba: List[List[int]]) -> bytes:
+def bmp_from_rgba(rgba: List[List[List[int]]]) -> bytes:
     """A 32-bit BGRA bottom-up BMP with straight alpha (what the game's own .bmp cursors are)."""
     h, w = len(rgba), len(rgba[0]) if rgba else 0
     image = w * h * 4
@@ -83,7 +83,7 @@ def bmp_from_rgba(rgba: List[List[int]]) -> bytes:
     return bytes(out)
 
 
-def cur_from_rgba(rgba: List[List[int]], hot: Tuple[int, int]) -> bytes:
+def cur_from_rgba(rgba: List[List[List[int]]], hot: Tuple[int, int]) -> bytes:
     """One .cur frame: an icon directory entry + a DIB with the AND mask (a set bit is see-through)."""
     size = len(rgba)
     image = size * size * 4
@@ -119,7 +119,7 @@ def _riff_chunk(name: bytes, body: bytes) -> bytes:
     return out
 
 
-def ani_from_rgba(rgba: List[List[int]], hot: Tuple[int, int]) -> bytes:
+def ani_from_rgba(rgba: List[List[List[int]]], hot: Tuple[int, int]) -> bytes:
     """A RIFF ACON with one 32x32 frame, laid out the way Valve's own .ani cursors are:
     RIFF(ACON, anih, LIST(fram, icon)) - the "fram" is the LIST's TYPE, not a chunk of its own,
     so no length word sits between "fram" and "icon". A whole Valve one-frame cursor is 4362
@@ -131,7 +131,7 @@ def ani_from_rgba(rgba: List[List[int]], hot: Tuple[int, int]) -> bytes:
     return _riff_chunk(b"RIFF", body)
 
 
-def scale_rgba(rgba: List[List[int]], size: int) -> List[List[int]]:
+def scale_rgba(rgba: List[List[List[int]]], size: int) -> List[List[List[int]]]:
     """A picture scaled to size x size with a smooth filter when Qt is there, nearest otherwise."""
     h, w = len(rgba), len(rgba[0]) if rgba else 0
     if (w, h) == (size, size):
@@ -149,9 +149,9 @@ def scale_rgba(rgba: List[List[int]], size: int) -> List[List[int]]:
                             Qt.TransformationMode.SmoothTransformation)
         out = []
         for y in range(scaled.height()):
-            line = scaled.scanLine(y)
-            row = bytes(line)[: scaled.width() * 4] if line is not None else b""
-            out.append([list(row[x * 4:x * 4 + 4]) for x in range(scaled.width())])
+            start = y * scaled.bytesPerLine()
+            pixels = bytes(scaled.constBits()[start:start + scaled.width() * 4])
+            out.append([list(pixels[x * 4:x * 4 + 4]) for x in range(scaled.width())])
         return out
     except Exception:
         out = []
@@ -297,7 +297,28 @@ class CursorPackInstaller:
     def _mark(self, pack: str):
         import json as _json
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        self.state_file.write_text(_json.dumps({"pack": pack}), encoding="utf-8")
+        state = self._state()
+        state["pack"] = pack
+        self.state_file.write_text(_json.dumps(state), encoding="utf-8")
+
+    def _state(self):
+        if not self.state_file.exists():
+            return {"made": [], "backed": []}
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("Invalid cursor manifest")
+        for key in ("made", "backed"):
+            if not isinstance(state.get(key, []), list):
+                raise ValueError("Invalid cursor file list")
+            for name in state.get(key, []):
+                if not self._cursor_file(name):
+                    raise ValueError("Invalid cursor file name")
+        return state
+
+    @staticmethod
+    def _cursor_file(name):
+        return (isinstance(name, str) and Path(name).name == name and ":" not in name
+                and (name == "cursor.res" or Path(name).suffix.lower() in CURSOR_EXTS))
 
     # ---- what the game itself keeps live
     def live_pack(self) -> str:
@@ -376,19 +397,22 @@ class CursorPackInstaller:
         if stock_res.exists():
             for k, v in parse_res(stock_res.read_text(encoding="utf-8", errors="ignore")).items():
                 hotspots.setdefault(k, v)
-        pics: Dict[str, List[List[int]]] = {}
+        pics: Dict[str, List[List[List[int]]]] = {}
         unreadable: List[str] = []
         for stem, data in raw.items():
-            got = rgba_from_bmp(data)
-            if not got:
+            decoded = rgba_from_bmp(data)
+            if not decoded:
                 unreadable.append(stem + ".bmp")
                 continue
-            pics[stem] = got[2]               # any shape: scale_rgba handles the scaling
+            pics[stem] = decoded[2]               # any shape: scale_rgba handles the scaling
         if not pics:
             why = "the pack folder holds no readable .bmp pictures"
             if unreadable:
                 why += f" ({len(unreadable)} could not be read, first: {unreadable[0]})"
             return 0, why, ""
+        if self.installed_pack() and self.installed_pack() != pack_folder:
+            self.restore()
+        self.live.mkdir(parents=True, exist_ok=True)
         n = same = 0
         res: Dict[str, Tuple[int, int]] = {}
         for stem, rgba in pics.items():
@@ -396,7 +420,7 @@ class CursorPackInstaller:
             ph = len(rgba)
             hot = hotspots.get(stem, (0, 0))
 
-            def at(size: int) -> Tuple[int, int]:
+            def at(size: int, hot=hot, pw=pw, ph=ph) -> Tuple[int, int]:
                 """The pack's hotspot in `size`-pixel coordinates (d2mm's spot(size))."""
                 return (min(size - 1, round(hot[0] * size / max(1, pw))),
                         min(size - 1, round(hot[1] * size / max(1, ph))))
@@ -440,67 +464,45 @@ class CursorPackInstaller:
 
     def restore(self) -> int:
         """Every stock cursor file back from its backup (files that had no backup are removed)."""
-        if not self.backup_dir.exists():
+        if not self.state_file.is_file():
             return 0
+        state = self._state()
+        # Pre-16.2 manifests recorded only the pack name.
+        backed = state.get("backed")
+        if backed is None:
+            backed = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
         n = 0
-        for f in self.backup_dir.iterdir():
-            if not f.is_file() or f.name == self.state_file.name:
-                continue
-            target = self.live / f.name
-            if not target.exists() or not _same_bytes(target, f.read_bytes()):
+        for name in backed:
+            data = (self.backup_dir / name).read_bytes()
+            target = self.live / name
+            if not _same_bytes(target, data):
+                target.write_bytes(data)
                 n += 1
-            try:
-                target.write_bytes(f.read_bytes())
-            except OSError:
-                continue
-        # targets we created (there was no stock file to back up) go away
-        if self.state_file.exists():
-            try:
-                import json as _json
-                made = _json.loads(self.state_file.read_text(encoding="utf-8")).get("made", [])
-            except (OSError, ValueError):
-                made = []
-            for rel in made:
-                try:
-                    (self.live / rel).unlink(missing_ok=True)
-                except OSError:
-                    pass
-        try:
-            self.state_file.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for name in state.get("made", []):
+            (self.live / name).unlink(missing_ok=True)
+        self.state_file.unlink()
         return n
 
     def _write_over(self, target_name: str, data: bytes) -> int:
+        if not self._cursor_file(target_name):
+            raise ValueError("Invalid cursor target")
         target = self.live / target_name
         if _same_bytes(target, data):
             return 0
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        backup = self.backup_dir / target_name
-        made = []
-        if target.exists():
-            if not backup.exists():                      # the stock file is kept, once, untouched
-                backup.write_bytes(target.read_bytes())
-        else:
-            made.append(target_name)                     # no stock file: ours goes away on restore
-        try:
-            target.write_bytes(data)
-        except OSError as ex:
-            log.warning("cursor %s not written: %s", target_name, ex)
-            return 0
-        if made:
-            self._mark_made(made)
+        state = self._state()
+        if "backed" not in state:
+            state["backed"] = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
+        made = state.setdefault("made", [])
+        if target_name not in state["backed"] and target_name not in made:
+            if target.is_file():
+                (self.backup_dir / target_name).write_bytes(target.read_bytes())
+                state["backed"].append(target_name)
+            else:
+                made.append(target_name)
+            self.state_file.write_text(json.dumps(state), encoding="utf-8")
+        target.write_bytes(data)
         return 1
-
-    def _mark_made(self, made: List[str]):
-        import json as _json
-        try:
-            state = _json.loads(self.state_file.read_text(encoding="utf-8")) if self.state_file.exists() else {}
-        except (OSError, ValueError):
-            state = {}
-        prev = state.get("made", [])
-        state["made"] = list(dict.fromkeys(prev + made))
-        self.state_file.write_text(_json.dumps(state), encoding="utf-8")
 
 
 def _same_bytes(a: Path, data: bytes) -> bool:

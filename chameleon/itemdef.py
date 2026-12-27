@@ -34,7 +34,7 @@ def is_persona_part_slot(slot: str) -> bool:
 
 
 # Slots the game gives no free (baseitem) entry of their own: the picked item itself is flagged as the free one.
-OWNERLESS_SLOTS = frozenset({"multikill_banner"})
+OWNERLESS_SLOTS = frozenset({"multikill_banner", "pet_effigy"})
 
 
 def is_modifier_key(key) -> bool:
@@ -113,12 +113,20 @@ def _style_tokens(value) -> Set[str]:
     return set(re.findall(r"\d+", str(value)))
 
 
-def style_ids(item: dict) -> List[str]:
+def style_blocks(item: dict) -> Dict[str, dict]:
+    """Keep the catalog and build paths on the same style table and ordering."""
     vis = item.get("visuals") if isinstance(item, dict) else None
     styles = vis.get("styles") if isinstance(vis, dict) else None
-    if not isinstance(styles, dict):
+    if not isinstance(styles, dict) or not styles:
         styles = item.get("styles") if isinstance(item, dict) else None
-    return sorted((k for k in styles if isinstance(k, str) and k.isdigit()), key=int) if isinstance(styles, dict) else []
+    if not isinstance(styles, dict):
+        return {}
+    valid = (k for k, v in styles.items() if isinstance(k, str) and k.isdecimal() and isinstance(v, dict))
+    return {k: styles[k] for k in sorted(valid, key=int)}
+
+
+def style_ids(item: dict) -> List[str]:
+    return list(style_blocks(item))
 
 
 def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> dict:
@@ -133,11 +141,15 @@ def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> d
     default behavior is unchanged for every other caller.
     """
     out = src if _fresh else copy.deepcopy(src)
+    styles = style_blocks(out)
     vis = out.get("visuals")
+    if styles and not isinstance(vis, dict):
+        vis = out["visuals"] = {}
     if not isinstance(vis, dict):
         return out
-    ids = style_ids(out)
-    sid = str(style_id) if style_id is not None else (ids[0] if ids else "0")
+    sid = str(style_id) if style_id is not None else "0"
+    if styles and sid not in styles:
+        sid = next(iter(styles))
 
     for k, v in list(vis.items()):
         if not isinstance(v, dict) or not is_modifier_key(k):
@@ -150,8 +162,7 @@ def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> d
         for g in GATING_KEYS:
             v.pop(g, None)
 
-    styles = vis.get("styles")
-    if isinstance(styles, dict):
+    if styles:
         chosen = styles.get(sid)
         if isinstance(chosen, dict):
             for key, val in chosen.items():
@@ -164,6 +175,7 @@ def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> d
                 elif isinstance(val, str):
                     vis[key] = val                     # e.g. "skin"
         vis.pop("styles", None)
+        out.pop("styles", None)
     return out
 
 
@@ -359,7 +371,9 @@ def looks_like_resource(s) -> bool:
     return low.startswith(RESOURCE_ROOTS) and any(ext in low for ext in RESOURCE_EXTS)
 
 
-def normalise_path(p: str) -> str:
+def normalise_path(p: str | None) -> str:
+    if not isinstance(p, str):
+        return ""
     p = p.replace("\\", "/").strip().lower()
     for pre in ("s2r://", "resource:"):
         if p.startswith(pre):

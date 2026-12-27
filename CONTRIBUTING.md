@@ -1,22 +1,27 @@
-# Contributing
+# Contributing to Chameleon
 
-Thanks for helping! The project is small on purpose: a Qt window + one HTML file, a pure-Python core that is testable
-without Dota 2 and without Qt.
+Start with [the architecture](docs/ARCHITECTURE.md) and [the build instructions](docs/BuildCommand.txt). The release uses Windows x64, CPython 3.15.2 and the pinned wheels in `requirements-build.txt`. Run PowerShell from the project root.
 
-## Setup
-```bash
-pip install -r requirements.txt
-python run.py
+```powershell
+py -3.15 -m venv .venv
+$python = '.\.venv\Scripts\python.exe'
+& $python -m pip install -r requirements-build.txt
+& $python -m pip install vpk==1.4.0 mypy ruff
+& $python -m pip check
+& $python -m unittest discover -s tests -v
+& $python -m mypy --ignore-missing-imports chameleon run.py
+& $python -m ruff check --select E9,F63,F7,F82,B012,B014,B015,B018,B023 chameleon tests build_hooks run.py
 ```
 
-## Ground rules
-1. **Don't guess game data.** If a category or slot name is unknown, make it visible (build report,
-   `diagnose --categories`) instead of inventing a path.
-2. **Keep the core Qt-free.** Only `qt.py`, `icons.py`, `bridge.py`, `window.py` import PySide6.
-3. **UI changes** go in `chameleon/ui/index.html` (single file).
-4. One icon family: 24px grid, 1.75 stroke, round caps. No filled/mixed styles.
-5. Check a change against a real `items_game.txt` (`python -m chameleon.diagnose --categories`) before sending it.
+Run `& $python run.py` for the desktop app. It can detect the installed game and restore an active mod on exit. Use a disposable installation and profile for tests that change game files. Setting `CHAMELEON_HOME` isolates the profile only.
 
-## Adding a catalog category
-Add a rule in `database.py::CATEGORY_RULES` (and the id to `CATEGORY_GROUPS`), a translation in `index.html`
-(`TR.en` / `TR.ru`, key = category id).
+## Optional tests
+
+Set `$env:CHAMELEON_TEST_DOTA` to the Dota 2 root containing `game`. The game tests use temporary profiles and read local archives. Set `$env:CHAMELEON_TEST_UI = '1'` as well for Qt WebEngine interaction tests. Set `$env:CHAMELEON_TEST_FONTS = '1'` for a live Google Fonts check. Repeat the unittest command, then review the skip count. Node.js is useful for `node --check` on each JS file. It is not required by the app.
+
+## Changes
+
+- Reproduce a catalog issue with [the inspector](docs/DEVELOPERS.md). Keep missing artwork separate from missing items. Add tests for overlap and saved selections.
+- Keep parsing and VPK work independent of the window. Register new interface modules in `chameleon/ui/index.html` and update both language tables in `strings.js`.
+- Follow the 24-unit Lucide grid, 1.75 stroke and round caps for controls. Keep the game artwork and license notices.
+- Include test results, limitations and a screenshot for visible changes. Keep profiles, logs, game archives, credentials and build outputs out of Git.

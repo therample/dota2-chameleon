@@ -1,0 +1,35 @@
+:root{
+  --time-control:190ms;--time-hover:240ms;--time-switch:330ms;--time-filter:310ms;
+  --time-panel:390ms;--time-page:510ms;--time-art:570ms;
+  --ease-enter:cubic-bezier(.22,.74,.18,1);
+  --ease-switch:cubic-bezier(.32,.08,.14,1);
+  --ease:var(--ease-enter)
+}
+.page{background:var(--bg);transform-origin:50% 34%}
+.page.on{z-index:2}
+.page.leaving{display:block;z-index:1;pointer-events:none}
+.btn,.chip,.gtab,.nav,.s,.star,.play,.choice-name,.hero-view-btn,.wb,
+.news-link,.shelf-tab,.rm,.tp-switch button,.sgm button{
+  transition:background-color var(--time-control),color var(--time-control),border-color var(--time-control),box-shadow var(--time-control),opacity var(--time-control),transform var(--time-control) var(--ease)
+}
+.btn:active:not(:disabled),.choice-name:active,.gtab:active,.chip:active,.hero-view-btn:active,.star:active,.play:active,.sgm button:active,.rm:active{transform:scale(.975)}
+.hcard,.card,.fcard,.stat,.sel-row{
+  transition:background-color var(--time-hover),border-color var(--time-hover),transform var(--time-hover) var(--ease),box-shadow var(--time-hover)
+}
+.card .ph img,.fcard .ph img,.hcard .ph img{transition:opacity var(--time-hover),transform var(--time-panel) var(--ease)}
+.hcard:hover .ph img,.card:hover .ph img,.fcard:hover .ph img{transform:scale(1.055)}
+.card.sel .tick,.star.on svg{animation:settleChoice var(--time-switch) var(--ease)}
+.tp-indicator{transition:transform var(--time-switch) var(--ease-switch)}
+.sgm.changing .thumb{transition:transform var(--time-switch) var(--ease-switch),width var(--time-switch) var(--ease-switch)}
+.sw,.sw::before,.sw::after,.sw i{transition-duration:var(--time-switch);transition-timing-function:var(--ease-switch)}
+.toast{animation:none}
+.nav .tip{transition:opacity var(--time-control),transform var(--time-hover) var(--ease),visibility 0s linear var(--time-hover)}
+.nav:hover .tip,.nav:focus-visible .tip{transition-delay:120ms;opacity:1;visibility:visible;transform:translate(0,-50%)}
+#cpick,#pov,#starbar{transition:opacity var(--time-hover),transform var(--time-panel) var(--ease)}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .lname,.lshield,.lbarw,.logo,.hcard,.card,.fcard,.sel-row,.toast{opacity:1;transform:none}
+  .nav .tip{transition:none!important}
+  .tlogo path,.logo svg path,.lshield svg path{stroke-dashoffset:0!important}
+  .card:hover .ph img,.hcard:hover .ph img,.fcard:hover .ph img{transform:none}
+}

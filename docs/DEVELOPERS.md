@@ -5,14 +5,13 @@ This page is for people who want to look inside Chameleon, or add something. Nor
 ## How it works
 
 1. **Read** – `items_game.txt`, hero files and the language files are read from the game's VPK archives.
-2. **Choose** – every choice is stored as an override: `hero::<hero>::<slot>`, `taunt::<hero>`, `gem::<hero>::socket`,
+2. **Choose** – every choice is stored as an override: `hero::<hero>::<slot>`, `gem::<hero>::socket`,
    `cat::<category>::<prefab>`.
 3. **Build** – the game equips *default* items, so a default item keeps its identity (id, name, slot, hero) and takes everything
    else from the chosen item. Effects live in repeated `asset_modifier` blocks (the parser keeps every one). Style and
    ability-slot gating keys are flattened so the effects work on the default item.
 4. **Write** – one `pak01_dir.vpk` in the mod folder (`items_game.txt`, hero files, replaced particles / river / menu files).
-5. **Register** – the folder is added to `gameinfo_branchspecific.gi`; one line is added to `dota.signatures` (switch in Settings).
-   Restore removes both and the folder.
+5. **Register** – add a marked search path in `gameinfo_branchspecific.gi`. The legacy integrity-file option defaults to off for new profiles. Restore removes managed files, leaves unrelated files alone and clears the active selection.
 
 Effects and units without a default item: by default a **base item is created in the equipped slot** (this is what shows in the Dota
 loadout and what worked for emblems and map effects). Setting `effect_mode`: `slot` (default), `hero` (attach the effect to the main
@@ -25,7 +24,7 @@ each holding that part's DEFAULT item, e.g. Pudge's `Pudge Persona Weapon` #696)
 base slot is redirected onto that slot's persona default part - the persona model does not render the hero's base slots.
 The persona's number (1, 2 ...) comes from its selector's `"type" "persona"` asset modifier, so a second persona uses its
 own `_persona_2` slots.
-Music packs are recognised by the folders under `soundevents/music` that exist in the game files (`Database.music_ids`).
+Music packs are recognised by the folders under `soundevents/music` that exist in the game files (`SkinDatabase.music_ids`).
 
 ## Files
 
@@ -33,65 +32,37 @@ Music packs are recognised by the folders under `soundevents/music` that exist i
 |---|---|
 | `run.py` | entry point |
 | `chameleon/common.py` | constants, paths, logging, default settings |
-| `chameleon/qt.py` | the only PySide6 import of the core (the core runs without Qt) |
+| `chameleon/qt.py` | shared Qt imports for the window and bridge |
 | `chameleon/vpk_io.py` | VPK reader / writer |
 | `chameleon/kv.py` | KeyValues parser that keeps repeated keys |
 | `chameleon/itemdef.py` | prefab merge, style flatten, override building, default discovery |
 | `chameleon/slots.py` | a hero's real slots |
 | `chameleon/database.py` | items, heroes (`#base` files), names, category rules, gems |
-| `chameleon/deps.py` | follows references of compiled resources |
+| `chameleon/deps.py`, `kv3bin.py` | Resource blocks, KV3 and external references |
+| `chameleon/selection.py`, `catalog.py` | selection migration and catalog visibility |
 | `chameleon/applier.py` | builds the mod (`commit` / `restore`), progress stages, report |
-| `chameleon/extras.py` | river, menu background (ffmpeg) |
-| `chameleon/gameinfo.py`, `signatures.py` | reversible registration |
+| `chameleon/extras.py` | river, Qt still images, optional FFmpeg video conversion |
+| `chameleon/gameinfo.py`, `cursors.py` | registration, cleanup and cursor backups |
 | `chameleon/vtex.py`, `iconsrc.py`, `icons.py` | texture decoder, icon lookup, icon manager |
 | `chameleon/bridge.py`, `window.py` | Qt ⇄ page bridge, window |
-| `chameleon/ui/index.html` | the whole interface |
+| `chameleon/ui/` | HTML shell, page scripts, translations, styles and bundled fonts |
 | `chameleon/diagnose.py` | command line inspector |
 
 ## Building the Windows executable
 
-The release `Chameleon.exe` is a standard PyInstaller one-file build - no UPX, no third-party
-packers (see [ANTIVIRUS_notice_en.md](../ANTIVIRUS_notice_en.md) for what that means):
+Follow [BuildCommand.txt](BuildCommand.txt) in a fresh Windows x64 environment. [Chameleon.spec](../Chameleon.spec) reads `version`, checks `pyproject.toml` and `APP_VERSION`, writes PE metadata, includes the window icon, local UI, bundled fonts and notices, and builds a single windowed EXE without UPX. A Qt hook keeps native dependencies without collecting the QML tools. See [third-party notices](../THIRD_PARTY.md).
 
-```
-pyinstaller --clean --noconfirm --onefile --console --hide-console hide-early --noupx --icon=changer.ico --name=Chameleon --add-data "chameleon\ui;chameleon\ui" run.py
-```
+Before publishing, run [the tests](../CONTRIBUTING.md) and open a copy of the EXE outside the source tree. Use an isolated profile and a disposable game folder for changes. Verify settings after restarting, read the generated archive independently and compare restored game files with their originals. The updater compares the embedded version with the root `version` on GitHub main and offers the latest release page.
 
-Put the version in `--name` (for example `Chameleon16.1.0`) when shipping a build; the
-`version` file in the repository root is what the update check reads.
+## Inspecting a local installation
 
-## Inspecting your own game
+With the virtual environment active and `$env:CHAMELEON_TEST_DOTA` pointing at the installation root, run
 
-```
-python -m chameleon.diagnose "<dota path>" "<item name>"      # what the data holds for an item (+ icon format)
-python -m chameleon.diagnose "<dota path>" --categories       # which prefab / slot names go to which category
-python -m chameleon.diagnose "<dota path>" --find music       # every item that mentions a word, and what became of it
+```powershell
+python -m chameleon.diagnose "$env:CHAMELEON_TEST_DOTA" --audit
+python -m chameleon.diagnose "$env:CHAMELEON_TEST_DOTA" --categories
+python -m chameleon.diagnose "$env:CHAMELEON_TEST_DOTA" --find music
+python -m chameleon.diagnose "$env:CHAMELEON_TEST_DOTA" --icons 350
 ```
 
-If a category looks empty, send the output of `--categories` (lines marked `UNMAPPED`) or `--find <word>` in an issue: the real
-names are exactly what a new rule needs.
-
-## What is checked and what is not
-
-Verified during development on a synthetic Dota install and on a real `items_game.txt`: parsing and writing of repeated keys, every modifier reaching the pack, slots of heroes with many extra slots,
-`#base` hero files, VPK files read back by the reference `vpk` library, the texture decoder (288 real compiled textures and a
-Pillow cross-check), fonts renamed to the target family, ffmpeg conversion of videos and pictures, the signature line.
-
-Not checked (needs a real Dota 2): how every category looks in game, announcer and music sound, online matchmaking with the
-signature line, Roshan / ancient / tormentor models.
-
-
-## Implementation notes
-- One install method: own folder + `gameinfo_branchspecific.gi` + one `dota.signatures` line (`gameinfo.py`, `signatures.py`).
-- `panorama.py`: `build(path, text)` writes classic `REDI`+`DATA` containers from recorded templates (only the 4-byte CRC at offset 104 depends on the text);
-  the tests compare `menu_files()` byte for byte with a reference writer. Menu background = last-match dashboard background with the scene hidden,
-  our `MoviePanel` (blur through `blur: gaussian(n)`) and a dim panel; video at `d2chameleon/menu_background.webm`.
-- Stock paths (`stock_models`): simple items (a plain model) are written under the stock model path; "complex" items (effects, animations, attachments,
-  body groups) keep all their data (`SkinApplier._is_complex`). If nothing else changes, `items_game` is not written.
-- `SkinApplier.disabled`: override keys that are left out of the build; `_drop_overlaps` removes older picks that hit the same default item.
-- `webicons.py` builds the web ask plan for an item's picture (the wiki's own file under every spelling, then the wiki
-  article's lead picture through the MediaWiki API, then the Steam market's art) and keeps the disk memory of hits and
-  misses. The fetching itself is `icons.py`'s `_WebFetch` on Qt's `QNetworkAccessManager` - the wiki's Cloudflare
-  403-blocks python-requests, Qt passes (the hero portraits have always come through it); one ask at a time, spaced out,
-  a miss remembered for a week.
-- `rpc.py` (Discord status), `updater.py` (`version` file vs GitHub), `preview.py` (audio from `.vsnd_c`).
+`--icons` writes `icon_report.txt` in the working directory. Counts vary by game build. Before filing an issue, redact local paths and send only relevant rows, item IDs, category and expected behavior.

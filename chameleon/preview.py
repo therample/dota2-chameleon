@@ -7,7 +7,7 @@ MAX_BYTES = 6 * 1024 * 1024
 # how a raw .vsnd path is stored in the VPK (compiled)
 def compiled(path: str) -> List[str]:
     p = str(path).replace("\\", "/").strip().lstrip("/").lower()
-    return [p + "_c", p] if p.endswith("_c") else [p, p + "_c"]
+    return [p, p[:-2]] if p.endswith("_c") else [p + "_c", p]
 
 
 def music_pack_ids(raw: dict, known_ids: Iterable[str] = ()) -> List[str]:

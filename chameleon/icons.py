@@ -1,4 +1,5 @@
 from collections import OrderedDict, deque
+from dataclasses import replace
 
 from .qt import *
 from .common import *
@@ -11,15 +12,13 @@ from .webicons import (WebCache, source_plan, sniff_picture, listing_icon_url, C
 # ==============================================================================
 # ICON MANAGER
 #
-# Threading: QPixmap lives in the GUI thread only. The worker thread produces PNG BYTES; results travel through a Qt
-# signal to the _Hub (GUI thread) which decodes, caches and notifies the page. Web pictures are fetched by _WebFetch
-# with Qt's own network stack - python-requests is 403-blocked by the wiki's Cloudflare, Qt is not (hero portraits
-# already come through it).
+# Local VPK reads, disk cache I/O, image scaling and encoding use one worker.
+# The GUI owns a bounded cache of display-ready strings and Qt's network requests.
 #
 # Settings (Settings > Icons):
-#   source : applies to HERO pictures. auto = Steam CDN first, then game files | game = game files only | cdn = Steam CDN only
+#   source : applies to HERO pictures. auto = game then CDN | game = game files only | cdn = Steam then game
 #   item_source : item pictures. game = game files only | web = the wiki / the market only | auto = game files, then the web
-# # The disk cache file name contains the profile, so changing a setting never shows icons made under another one.
+# The disk cache file name contains the profile, so changing a setting never shows icons made under another one.
 # ==============================================================================
 
 HERO_CDN = ["https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/{short}.png",
@@ -45,51 +44,117 @@ KINETIC_GEM_ICON_B64 = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _Request:
+    generation: int
+    profile: str
+    key: str
+    size: int
+    kind: str
+    name: str
+    path: str
+    web_name: str
+    mode: str = "local"   # local: disk then game, disk: cache only, game: VPK only, cdn: received payload
+    payload: bytes = b""
+
+    @property
+    def file(self) -> Path:
+        return ICONS_DIR / f"v9_{self.profile}_{self.key}.png"
+
+
+def _resize_png(image: QImage, limit: int) -> bytes:
+    if max(image.width(), image.height()) > limit:
+        image = image.scaled(limit, limit, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+    out = QBuffer()
+    if out.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(out, "PNG"):  # type: ignore[call-overload]  # PySide accepts a str format
+        return bytes(out.data().data())
+    return b""
+
+
+def _prepare(job: _Request, data: bytes, from_disk=False) -> str:
+    """Validate cached files. Never resize or encode a matching PNG a second time."""
+    if not data:
+        return ""
+    image = QImage.fromData(data)
+    if image.isNull():
+        return ""
+    limit = 1024 if job.kind == "art" else 256
+    side = max(image.width(), image.height())
+    rewrite = side > limit or not data.startswith(b"\x89PNG\r\n\x1a\n")
+    png = _resize_png(image, limit) if rewrite else data
+    if png and (rewrite or not from_disk):
+        try:
+            job.file.write_bytes(png)
+        except OSError as exc:
+            log.debug("Icon cache write for %s: %s", job.key, exc)
+    if job.size < min(limit, side):
+        png = _resize_png(image, job.size)
+    return base64.b64encode(png).decode("ascii")
+
+
 class _Worker(QThread):
-    done = Signal(str, bytes)          # cache_key, png bytes (empty = not found in the VPKs)
+    done = Signal(object, str, str)    # original request, source, ready-to-display base64
 
     def __init__(self, readers):
         super().__init__()
         self.source = IconSource(readers)
-        self.queue: deque = deque()
-        self.mutex = QMutex()
-        self.cond = QWaitCondition()
+        self.queue = deque()
+        self.condition = threading.Condition()
         self.running = True
 
-    def add(self, task: tuple):
-        self.mutex.lock()
-        self.queue.append(task)
-        self.cond.wakeAll()
-        self.mutex.unlock()
+    def add(self, task: _Request):
+        with self.condition:
+            self.queue.append(task)
+            self.condition.notify()
 
-    def clear_queue(self):
-        self.mutex.lock()
-        self.queue.clear()
-        self.mutex.unlock()
+    def clear_queue(self, keys=None):
+        with self.condition:
+            if keys is None:
+                self.queue.clear()
+                return
+            dropped = {job.key for job in self.queue if job.key in keys}
+            if dropped:
+                self.queue = deque(job for job in self.queue if job.key not in dropped)
+            return dropped
 
     def stop(self):
-        self.running = False
-        self.cond.wakeAll()
+        with self.condition:
+            self.running = False
+            self.queue.clear()
+            self.condition.notify()
+
+    def _read(self, job: _Request):
+        if job.mode in ("disk", "local"):
+            try:
+                encoded = _prepare(job, job.file.read_bytes(), from_disk=True)
+            except OSError:
+                encoded = ""
+            if encoded or job.mode == "disk":
+                return "disk", encoded
+        if job.mode == "cdn":
+            return "cdn", _prepare(job, job.payload)
+        if job.kind == "hero":
+            data = self.source.hero_icon(job.name)
+        elif job.kind == "hero_portrait":
+            data = self.source.hero_portrait_icon(job.name)
+        else:
+            data = self.source.item_icon(job.path, job.name)
+        return "vpk", _prepare(job, data)
 
     def run(self):
-        while self.running:
-            self.mutex.lock()
-            if not self.queue:
-                self.cond.wait(self.mutex, 400)
-            task = self.queue.popleft() if self.queue else None
-            self.mutex.unlock()
-            if task is None:
-                continue
-            kind, key, a, b, cast = task
-            self.msleep(1)                    # a breath for the window thread between two pictures
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: not self.running or self.queue)
+                if not self.running:
+                    return
+                job = self.queue.popleft()
             try:
-                png = (self.source.hero_icon(a, cast) if kind == "hero" else
-                       self.source.hero_portrait_icon(a) if kind == "hero_portrait" else
-                       self.source.item_icon(a, b, cast))
-            except Exception as e:
-                log.error("icon worker %s: %s", key, e)
-                png = None
-            self.done.emit(key, png or b"")
+                source, encoded = self._read(job)
+            except Exception:
+                log.exception("Could not decode icon %s", job.key)
+                source, encoded = "error", ""
+            self.done.emit(job, source, encoded)
 
 
 class _WebFetch:
@@ -129,17 +194,17 @@ class _WebFetch:
     # ---- queue
     def ask(self, key: str, name: str):
         name = (name or "").strip()
-        if not name or key in self.asked:
+        if key in self.asked:
+            return
+        if not name or self.cache.miss_fresh(name):
+            self.hub.miss(key)
             return
         self.asked.add(key)
-        if self.cache.miss_fresh(name):
-            self.hub.pending.discard(key)
-            self.hub.stats["missing"] += 1
-            return                          # a fresh miss: do not hammer the sources again
         self.queue.append((key, name))
         while len(self.queue) > self.MAX_QUEUE:
             drop = self.queue.popleft()
-            self.hub.pending.discard(drop[0])
+            self.hub.pending.pop(drop[0], None)
+            self.asked.discard(drop[0])
         if not self.timer.isActive():
             self.timer.start(50)
 
@@ -152,8 +217,8 @@ class _WebFetch:
         self.answered = False
         self.asked.clear()
         if self.reply is not None:
-            self.reply.abort()
-            self.reply = None
+            reply, self.reply = self.reply, None
+            reply.abort()
         self.timer.stop()
 
     # ---- the ask loop
@@ -166,8 +231,9 @@ class _WebFetch:
                 return self.miss()          # the whole plan ran out with no picture
             while self.queue:
                 key, name = self.queue.popleft()
-                if key in self.hub.cache or self.hub.from_disk(key) is not None:
-                    continue                # served in the meantime
+                if key not in self.hub.pending:
+                    self.asked.discard(key)
+                    continue
                 self.key, self.name = key, name
                 self.answered = False
                 known = self.cache.known_url(name)
@@ -189,16 +255,19 @@ class _WebFetch:
             req.setTransferTimeout(30000)               # the market's pages are a few MB now
         except (AttributeError, TypeError):
             pass
-        self.reply = self.hub.nam.get(req)
+        reply = self.reply = self.hub.nam.get(req)
 
         def finished():
-            reply, self.reply = self.reply, None
+            if self.reply is not reply:
+                reply.deleteLater()
+                return
+            self.reply = None
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             data = bytes(reply.readAll())
             reply.deleteLater()
             self._answer(status, data, mode, url)
 
-        self.reply.finished.connect(finished)
+        reply.finished.connect(finished)
 
     def _answer(self, status, data: bytes, mode: str, url: str):
         if mode == "raw":
@@ -238,14 +307,13 @@ class _WebFetch:
                 if nxt:
                     self.steps[0:0] = [(nxt, project_ua(), "raw")]
         # pace the next ask: a picture on the economy CDN may go at once, a market page waits
-        nxt = self.steps[0] if self.steps else None
-        self.timer.start(self.PIC_GAP if (nxt and nxt[2] == "raw") else self.GAP)
+        step = self.steps[0] if self.steps else None
+        self.timer.start(self.PIC_GAP if (step and step[2] == "raw") else self.GAP)
 
     def _store(self, data: bytes) -> bool:
         if looks_like_stub(data):
             return False                                    # a 1-pixel / empty answer is no picture
-        if self.hub._store(self.key, data):
-            self.hub.stats["from_web"] += 1
+        if self.hub._store_web(self.key, data):
             if self.hit_url:
                 self.cache.remember_url(self.name, self.hit_url)   # refetched straight next time
             self._done()
@@ -253,6 +321,7 @@ class _WebFetch:
         return False
 
     def _done(self):
+        self.asked.discard(self.key)
         self.steps = []
         self.key = ""
         self.name = ""
@@ -266,152 +335,130 @@ class _WebFetch:
         # error must not hide the icon for a week (that is how one bad afternoon outlived itself)
         if self.name and self.answered:
             self.cache.remember_miss(self.name)
-        self.hub.stats["missing"] += 1
-        self.hub.pending.discard(self.key)
+        self.hub.miss(self.key)
         self._done()
 
 
 class _Hub(QObject):
-    icon_ready = Signal(str, str)      # cache_key, base64 png (scaled)
+    icon_ready = Signal(str, str)
 
-    # how many scaled base64 pictures stay encoded: a big grid asks for hundreds of icons in a
-    # row, and re-encoding a PNG in the GUI thread on every one of them is what made scrolling lag
+    # Limit by bytes as well as by count. Loading screens can be far larger
+    # than hero thumbnails. Decoded pixels are not retained on the GUI side.
     B64_KEEP = 1600
+    B64_BYTES = 32 * 1024 * 1024
 
     def __init__(self):
         super().__init__()
-        self.cache: Dict[str, QPixmap] = {}
         self.b64: "OrderedDict[Tuple[str, int], str]" = OrderedDict()
-        self.pending: Set[str] = set()
+        self.cache_size = 0
+        self.pending: Dict[str, _Request] = {}
         self.worker: Optional[_Worker] = None
         self.nam = QNetworkAccessManager(self)
-        self.paths: Dict[str, str] = {}
-        self.replies: List[QNetworkReply] = []
+        self.replies: Dict[str, QNetworkReply] = {}
+        self.generation = 0
         self.source = "auto"
-        self.cast = False                # retained for compatibility; no colour-based image rejection
         self.item_source = "auto"
-        self.web_names: Dict[str, str] = {}
+        self.item_field = "inventory"
         self.web = _WebFetch(self)
         self.stats = {"requested": 0, "from_vpk": 0, "from_cdn": 0, "from_web": 0, "from_disk": 0, "missing": 0}
 
     @property
     def profile(self) -> str:
-        return f"{self.source}n{self.item_source[0]}"
+        field = "" if self.item_field == "inventory" else "_" + self.item_field
+        return f"{self.source}n{self.item_source[0]}{field}"
 
     def reset(self):
-        self.cache.clear()
+        self.generation += 1
         self.b64.clear()
+        self.cache_size = 0
         self.pending.clear()
-        self.paths.clear()
-        for r in list(self.replies):
-            r.abort()
-        self.replies.clear()
+        for key in list(self.replies):
+            self.replies.pop(key).abort()
         self.web.clear()
         if self.worker:
             self.worker.clear_queue()
 
-    # ---- helpers (GUI thread only)
-    @staticmethod
-    def to_b64(pm: QPixmap, size: int = 128) -> str:
-        if pm.isNull():
-            return ""
-        scaled = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        buf = QByteArray()
-        qb = QBuffer(buf)
-        qb.open(QIODevice.OpenModeFlag.WriteOnly)
-        scaled.save(qb, "PNG")
-        return base64.b64encode(bytes(buf.data())).decode("ascii")
+    def remember(self, job: _Request, encoded: str):
+        at = (job.key, job.size)
+        self.cache_size -= len(self.b64.pop(at, ""))
+        self.b64[at] = encoded
+        self.cache_size += len(encoded)
+        while len(self.b64) > self.B64_KEEP or self.cache_size > self.B64_BYTES:
+            self.cache_size -= len(self.b64.popitem(last=False)[1])
 
-    def b64_for(self, key: str, pm: Optional[QPixmap], size: int = 128) -> str:
-        """A picture's scaled base64, kept by (key, size): scaling and PNG-encoding the same
-        icon again for every card that asks is the GUI-thread cost that made scrolling lag."""
-        at = (key, int(size))
-        got = self.b64.get(at)
-        if got is not None:
-            self.b64.move_to_end(at)              # touched: the oldest entries go first
-            return got
-        out = self.to_b64(pm, size) if pm is not None else ""
-        if out:
-            self.b64[at] = out
-            while len(self.b64) > self.B64_KEEP:
-                self.b64.popitem(last=False)
-        return out
-
-    def file_for(self, key: str) -> Path:
-        return ICONS_DIR / f"v9_{self.profile}_{key}.png"      # v9: the YCoCg detectors were rebuilt (scale-byte, alpha and round-trip signatures) - re-decode
-
-    def _store(self, key: str, data: bytes) -> bool:
-        pm = QPixmap()
-        if not data or not pm.loadFromData(data) or pm.isNull():
+    def _store_web(self, key: str, data: bytes) -> bool:
+        # The market fetcher checks one answer at a time and may need to
+        # retry a different source immediately if the picture is corrupt.
+        job = self.pending.get(key)
+        if job is None:
             return False
-        self.cache[key] = pm
-        try:
-            self.file_for(key).write_bytes(data)
-        except OSError:
-            pass
-        self.pending.discard(key)
-        self.icon_ready.emit(key, self.b64_for(key, pm, 128))
+        encoded = _prepare(job, data)
+        if not encoded:
+            return False
+        self.on_worker_done(job, "web", encoded)
         return True
 
-    def from_disk(self, key: str) -> Optional[QPixmap]:
-        f = self.file_for(key)
-        if f.exists() and f.stat().st_size > 100:
-            pm = QPixmap(str(f))
-            if not pm.isNull():
-                self.cache[key] = pm
-                return pm
-        return None
+    def miss(self, key: str):
+        if self.pending.pop(key, None) is not None:
+            self.stats["missing"] += 1
 
-    # ---- worker result
-    @Slot(str, bytes)
-    def on_worker_done(self, key: str, data: bytes):
-        if not data and key == "item_kinetic_gem_icon":
-            data = base64.b64decode(KINETIC_GEM_ICON_B64)   # the embedded copy answers a VPK miss
-        if data and self._store(key, data):
-            self.stats["from_vpk"] += 1
+    def submit(self, job: _Request):
+        self.pending[job.key] = job
+        if self.worker:
+            self.worker.add(job)
+        else:
+            self.on_worker_done(job, "disk", "")
+
+    @Slot(object, str, str)
+    def on_worker_done(self, job: _Request, source: str, encoded: str):
+        key = job.key
+        if job.generation != self.generation or self.pending.get(key) is not job:
             return
-        if key.startswith("hero_") and not key.startswith("hero_portrait_") and self.source == "auto":      # game files had nothing: Steam as the backup
-            return self.cdn_for(key)
-        if not key.startswith("hero_") and self.item_source in ("auto", "web"):
-            name = self.web_names.pop(key, "")                     # game files had no picture: ask the web
-            if name:
-                return self.web.ask(key, name)
-        self.stats["missing"] += 1
-        self.pending.discard(key)
+        if encoded:
+            self.stats["from_" + source] += 1
+            self.pending.pop(key)
+            self.remember(job, encoded)
+            self.icon_ready.emit(key, encoded)
+        elif key == "item_kinetic_gem_icon":
+            self.pending.pop(key)
+            self.remember(job, KINETIC_GEM_ICON_B64)
+        elif job.kind == "hero" and self.source == "cdn" and job.mode == "cdn":
+            self.game_fallback(job)
+        elif job.kind == "hero" and ((self.source == "auto" and job.mode == "local")
+                                     or (self.source == "cdn" and job.mode == "disk")):
+            self._cdn(job, [url.format(short=job.name) for url in HERO_CDN])
+        elif job.kind == "item" and self.item_source in ("auto", "web"):
+            self.web.ask(key, job.web_name or job.name)
+        else:
+            self.miss(key)
 
-    def cdn_for(self, key: str, then_game=None):
-        """Hero portraits only. `then_game` is called when the CDN has nothing (or is unreachable)."""
-        if not key.startswith("hero_"):
-            if then_game:
-                then_game()
-            return
-        self._cdn(key, [u.format(short=key[len("hero_"):]) for u in HERO_CDN], then_game)
+    def game_fallback(self, job):
+        if self.source == "cdn" and self.worker:
+            self.submit(replace(job, mode="game", payload=b""))
+        else:
+            self.miss(job.key)
 
-    def _cdn(self, key: str, urls: List[str], then_game=None):
+    def _cdn(self, job: _Request, urls: List[str]):
         if not urls:
-            if then_game:
-                then_game()
-            else:
-                self.stats["missing"] += 1
-                self.pending.discard(key)
-            return
+            return self.game_fallback(job)
         req = QNetworkRequest(QUrl(urls[0]))
         req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, f"Chameleon/{APP_VERSION}")
+        req.setTransferTimeout(4500)
         reply = self.nam.get(req)
-        self.replies.append(reply)
-        profile = self.profile
+        self.replies[job.key] = reply
 
         def finished():
-            data = bytes(reply.readAll())
-            if reply in self.replies:
-                self.replies.remove(reply)
             reply.deleteLater()
-            if profile != self.profile:                # settings changed while downloading: drop the result
+            if self.replies.get(job.key) is not reply or self.pending.get(job.key) is not job:
                 return
-            if self._store(key, data):
-                self.stats["from_cdn"] += 1
+            self.replies.pop(job.key)
+            data = bytes(reply.readAll())
+            if not sniff_picture(data):
+                self._cdn(job, urls[1:])
+            elif self.worker:
+                self.submit(replace(job, mode="cdn", payload=data))
             else:
-                self._cdn(key, urls[1:], then_game)
+                self.on_worker_done(job, "cdn", _prepare(job, data))
         reply.finished.connect(finished)
 
 
@@ -425,14 +472,17 @@ class IconManager:
         return cls.hub
 
     @classmethod
-    def configure(cls, source: str = "auto", cast: bool = True, item_source: str = "game") -> bool:
+    def configure(cls, source: str = "auto", cast: bool = True, item_source: str = "game",
+                  item_field: str = "inventory") -> bool:
         """Apply the icon settings. Returns True when they changed (the page must re-request its icons).
         The cast parameter is retained for compatibility; image decoding no longer rejects pictures by colour."""
         hub = cls._hub()
         source = source if source in ("auto", "game", "cdn") else "auto"
         item_source = item_source if item_source in ("game", "web", "auto") else "game"
-        changed = (source != hub.source) or (item_source != hub.item_source)
-        hub.source, hub.cast, hub.item_source = source, False, item_source
+        item_field = item_field if item_field in ("inventory", "preview", "auto") else "inventory"
+        changed = (source, item_source, item_field) != (hub.source, hub.item_source, hub.item_field)
+        hub.item_field = item_field
+        hub.source, hub.item_source = source, item_source
         if changed:
             hub.reset()
         return changed
@@ -442,7 +492,26 @@ class IconManager:
         return cls._hub().profile
 
     @classmethod
+    def discard_requests(cls, keys):
+        """Cancel offscreen waiting jobs. One running decode may finish in the background."""
+        hub = cls._hub()
+        if not keys:
+            return
+        dropped = hub.worker.clear_queue(keys) if hub.worker else set()
+        if hub.web.queue:
+            dropped.update(key for key, _ in hub.web.queue if key in keys)
+            hub.web.queue = deque(task for task in hub.web.queue if task[0] not in dropped)
+            hub.web.asked.difference_update(dropped)
+        for key in keys.intersection(hub.replies):
+            dropped.add(key)
+            hub.replies.pop(key).abort()
+        for key in dropped:
+            hub.pending.pop(key, None)
+
+    @classmethod
     def clear_disk_cache(cls) -> int:
+        hub = cls._hub()
+        hub.reset()
         n = 0
         for f in ICONS_DIR.glob("v*_*.png"):
             try:
@@ -450,94 +519,56 @@ class IconManager:
                 n += 1
             except OSError:
                 pass
-        cls._hub().reset()
         return n
 
     @classmethod
     def set_vpk_readers(cls, readers: List[VPKReader]):
         hub = cls._hub()
+        if hub.worker and hub.worker.source.readers != readers:
+            cls.stop_worker()
         if readers and hub.worker is None:
             hub.worker = _Worker(readers)
-            hub.worker.done.connect(hub.on_worker_done)      # queued: hub lives in the GUI thread
+            hub.worker.done.connect(hub.on_worker_done)
             hub.worker.start()
 
     @classmethod
     def stats(cls) -> dict:
         h = cls._hub()
-        return dict(h.stats, source=h.source, cast=h.cast)
+        return dict(h.stats, source=h.source, cast=False, pending=len(h.pending), cache_bytes=h.cache_size)
 
     @classmethod
     def stop_worker(cls):
         if cls.hub:
-            cls.hub.web.clear()                # no web ask outlives the app
+            cls.hub.reset()
             if cls.hub.worker:
                 cls.hub.worker.stop()
-                cls.hub.worker.wait(2000)
+                cls.hub.worker.wait()
+                cls.hub.worker = None
 
     @classmethod
-    def request(cls, kind: str, name: str, icon_path: str = "", size: int = 128, key: Optional[str] = None, web_name: str = "") -> Tuple[str, str]:
-        """Returns (cache_key, base64 or ''). When '' is returned the icon arrives later via icon_ready.
-
-        A kinetic registry gem ("kinetic-...", which is no items_game item) always gets the ONE
-        standard gem icon: every kinetic of every hero shares one cache entry, and the web is
-        never asked - the registry name is not an item on the market."""
+    def request(cls, kind: str, name: str, icon_path: str = "", size: int = 128,
+                key: Optional[str] = None, web_name: str = "") -> Tuple[str, str]:
+        """Only a live memory hit returns immediately. Disk and game I/O answer via icon_ready."""
         hub = cls._hub()
-        kinetic = kind != "hero" and name.startswith("kinetic-")
+        kinetic = kind == "item" and name.startswith("kinetic-")
         if kinetic:
-            # the game's own picture - one shared cache key, one VPK read
-            # (iconsrc resolves econ/sockets/gem_animation and its renamed spellings).
-            # While the read is in flight - and when it misses - the card already shows
-            # the embedded copy, so no placeholder ever flashes. The web is never
-            # asked: a registry gem is no item on the market.
             key = "item_kinetic_gem_icon"
-            got = hub.b64.get((key, int(size)))
-            if got:
-                return key, got
-            pm = hub.cache.get(key) or hub.from_disk(key)
-            if pm is not None:
-                hub.stats["from_disk"] += 1
-                return key, hub.b64_for(key, pm, size)
-            hub.b64[(key, int(size))] = KINETIC_GEM_ICON_B64
-            if hub.worker is not None and key not in hub.pending:
-                hub.pending.add(key)
-                path = (icon_path or KINETIC_GEM_ICON).strip() or KINETIC_GEM_ICON
-                hub.paths[key] = path
-                hub.worker.add(("item", key, path, name, False))
-            return key, KINETIC_GEM_ICON_B64
-        if kind in ("hero", "hero_portrait"):
-            short = name.replace("npc_dota_hero_", "")
-            key = f"hero_portrait_{short}" if kind == "hero_portrait" else f"hero_{short}"
-            task = (kind, key, short, "", hub.cast)
+            icon_path = (icon_path or "").strip() or KINETIC_GEM_ICON
+        elif kind in ("hero", "hero_portrait"):
+            name = name.removeprefix("npc_dota_hero_")
+            key = f"{kind}_{name}"
         else:
-            # the kinetic branch below was unreachable (a kinetic always returns at the
-            # shared icon above) - removed, so this is the plain item path only.
             key = key or ("item_" + re.sub(r"[^a-zA-Z0-9_]", "_", name))
-            task = ("item", key, icon_path or "", name, hub.cast)
-        pm = hub.cache.get(key) or hub.from_disk(key)
-        if pm is not None:
-            hub.stats["from_disk"] += 1
-            return key, hub.b64_for(key, pm, size)
-        hub.stats["requested"] += 1
-        if icon_path:
-            hub.paths[key] = icon_path
-        if key in hub.pending:
-            return key, ""
-        hub.pending.add(key)
-        if kind == "hero" and hub.source == "cdn":
-            hub.cdn_for(key, then_game=(lambda: hub.worker.add(task)) if hub.worker else None)
-                                                   # Steam first; when the CDN has nothing (or is
-                                                   # unreachable), the game's own files answer
-        elif kind not in ("hero", "hero_portrait") and hub.item_source == "web":
-            if not kinetic:
-                hub.web.ask(key, web_name or name)            # the web only (no game files)
-            else:
-                hub.stats["missing"] += 1                     # a registry gem is no item on the market:
-                hub.pending.discard(key)                      # in web-only mode it simply has no picture
-        elif hub.worker is not None:
-            if kind != "hero" and hub.item_source in ("auto", "web") and not kinetic:
-                hub.web_names[key] = web_name or name
-            hub.worker.add(task)                              # game files first (heroes: Steam is the backup in "auto")
-        else:
-            hub.stats["missing"] += 1
-            hub.pending.discard(key)
-        return key, ""
+        size = min(max(int(size), 1), 1024 if kind == "art" else 256)
+        got = hub.b64.get((key, size))
+        if got:
+            hub.b64.move_to_end((key, size))
+            return key, got
+        if key not in hub.pending:
+            hub.stats["requested"] += 1
+            disk_first = ((kind == "hero" and hub.source == "cdn") or
+                          (kind == "item" and hub.item_source == "web" and not kinetic))
+            job = _Request(hub.generation, hub.profile, key, size, kind, name,
+                           icon_path, web_name, mode="disk" if disk_first else "local")
+            hub.submit(job)
+        return key, KINETIC_GEM_ICON_B64 if kinetic else ""

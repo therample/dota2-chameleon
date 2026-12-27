@@ -1,15 +1,18 @@
 [project]
 name = "chameleon-dota2"
-version = "16.1.0"
-description = "Dota 2 cosmetic mod builder: one small VPK, fully reversible"
+version = "16.2.0"
+description = "Local Dota 2 cosmetic mod builder for Windows"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-or-later" }
-dependencies = ["PySide6>=6.6", "requests>=2.31", "pypresence>=4.3"]
+dependencies = ["PySide6>=6.6", "requests>=2.31", "pypresence>=4.3", "zstandard>=0.22"]
 
 [project.optional-dependencies]
-icons = ["pillow>=10"]
-test = ["vpk>=1.4", "pillow>=10"]
+icons = ["pillow>=10", "numpy>=1.23"]
+test = ["vpk>=1.4", "pillow>=10", "numpy>=1.23"]
 
 [project.scripts]
 chameleon = "chameleon.window:main"
+
+[tool.setuptools.package-data]
+chameleon = ["ui/index.html", "ui/*.css", "ui/*.js", "ui/fonts/*.woff2", "ui/fonts/*-OFL.txt"]

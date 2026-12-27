@@ -1,46 +1,44 @@
+"""Build a stock sound bank and transplant the selected announcer's response rules.
+
+Dota's talker chooses a line by gameplay conditions, including team, hero, cooldowns
+and follow-ups. Keep those conditions and the native sound events together. Stock
+event aliases cover direct calls and installations without readable talker rules.
+Only scripts are written. The voice files already exist in the mounted game VPKs.
 """
-Announcer / mega-kill voice changes, built the way the working mods do it (the D2PFX packs the
-Dota 2 mod manager installs - verified against their own VPKs, e.g. "Axe.zip" and "Lina.zip"):
-
-    ONE file goes into the mod pak: the pack's events under the STOCK script's path
-    (soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c / ..._killing_spree.vsndevts_c),
-    each event keeping the STOCK event's name and pointing at the PACK's own .vsnd files,
-    which the game already ships.
-
-Because the mod pak is mounted ahead of the game's own, the game reads our script instead of
-Valve's, and every line the pack has a voice for plays the pack's voice. A line the pack does
-NOT cover is simply absent - silence, not the default announcer bleeding through (which is what
-swapping .vsnd files one by one used to cause: half the lines kept Valve's voice and the two
-voices interleaved). Nothing else is packed: no .vsnd files, no rebuilt events file.
-
-The matching (verified against the game's real decompiled scripts, all 27 announcer packs the
-game ships, and the D2PFX reference mods byte for byte):
-  * direct:   stock announcer_announcer_welcome_01 <-> pack announcer_dlc_axe_announcer_welcome_01
-              (the stock script family's prefix swapped for the pack's own)
-  * variants: stock ..._anc_attack_yr (no suffix) collects the pack's anc_attack_yr_01..04 into
-              ONE event with four files, exactly like D2PFX's Lina mod does; a pack's second
-              take of a line is numbered on top of it (_01_02 is take two of _01) and rides
-              along, but a numbered stock family (welcome_01..08) keeps its lines separate
-  * tails:    stock ..._1stblood_01 <-> pack ..._kill_1stblood_01 (Axe's spelling), guarded so a
-              tail two stock events share is not trusted
-  * cores:    the stock's line looked up INSIDE the pack's line, for the packs that hang their
-              own words in front of it (meepo_ann_pick_yr, ann_glados_pick_dire,
-              dlc_jensen_ann_pick_yr), with counts zero-padded (count_pick_5 <-> _05), words
-              spelled out (1stblood <-> firstblood) and the last word's plural tried
-              (battle_begin <-> battle_begins)
-
-The events keep the pack's own type / volume / pitch / vsnd_duration, so the scene system keeps
-its durations (a rebuilt script without them is what made lines go missing a duration (-1)).
-"""
+import logging
+from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from .kv3bin import (KV3Block, KV3Error, Node, kv3_read, kv3_write, resource_data,
                      resource_replace, detached)
 
+log = logging.getLogger("Chameleon")
+
 STOCK_ANNOUNCER = "soundevents/voscripts/game_sounds_vo_announcer.vsndevts_c"
 STOCK_KILLING_SPREE = "soundevents/voscripts/game_sounds_vo_announcer_killing_spree.vsndevts_c"
 
 _SND_STEM = "game_sounds_vo_"
+
+# The English captions in resource/subtitles/subtitles_announcer_english.txt
+# specify these exact lanes. The stock suffix is a lane ID, not a random take.
+_LANE_FAMILIES = {
+    "missing_lane_01": "top_is_missing",
+    "missing_lane_02": "mid_is_missing",
+    "missing_lane_03": "bot_is_missing",
+}
+
+# Exact alternative event family names for direct calls outside the talker.
+# A numeric lane or a countdown must never be guessed from the order of takes.
+_DIRECT_FAMILIES = {
+    "team_complete_dire": "dire_team_complete", "team_complete_rad": "radiant_team_complete",
+    "team_complete_yr": "your_team_is_complete", "team_complete_our": "your_team_is_complete",
+    "type_easy_mode": "easy_mode", "battle_begin": "game_started",
+    "kill_double": "double_kill", "kill_triple": "triple_kill", "kill_ultra": "ultrakill",
+    "kill_rampage": "rampage", "kill_spree": "killing_spree", "kill_dominate": "dominating",
+    "kill_mega": "megakill", "kill_unstop": "unstoppable", "kill_wicked": "wicked_sick",
+    "kill_monster": "monster_kill", "kill_godlike": "godlike", "kill_holy": "holy_shit",
+    "firstblood": "first_blood",
+}
 
 
 def stock_script_for(pack_script: str) -> Tuple[str, bool]:
@@ -123,11 +121,6 @@ def _line_of(name: str, prefixes: List[str]) -> str:
     return n
 
 
-def _tail2(line: str) -> str:
-    parts = line.split("_")
-    return "_".join(parts[-2:]) if len(parts) >= 2 else line
-
-
 def _variant_less(line: str) -> str:
     """A line without its trailing variant suffixes. A pack's second take of a line is numbered
     twice (ann_pick_yr_01_02 is take TWO of pick_yr_01), so a suffix is stripped while another
@@ -185,13 +178,162 @@ def _files_node(files: List[str], like: Node) -> Node:
     return out
 
 
-def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, stock_script: str
+def rules_path(script: str) -> str:
+    return f"scripts/talker/response_rules_{_stem(script)}.vrr_c"
+
+
+def _values(node: Node, field: str):
+    child = node.get(field)
+    return child.items if child else ()
+
+
+def _text(node: Node, field: str) -> str:
+    child = node.get(field)
+    return child.s.lower() if child else ""
+
+
+def _routes(rules: KV3Block, stem: str, target: str = ""):
+    """Index SPEAK responses by their gameplay conditions, ignoring only speaker identity.
+
+    The default speaker tests classname alone. A DLC also tests announcer_voice,
+    which may be absent on the default entity. Use one identity requirement per
+    rule, retaining the local class test and all gameplay tests.
+    """
+    identities = set()
+    class_name = ""
+    for req in _values(rules.root, "m_Requirements"):
+        key = _text(req, "m_matchKey")
+        if key not in ("classname", "announcer_voice") or _text(req, "m_matchExpr") != "npc_dota_hero_" + stem:
+            continue
+        identities.add(_text(req, "m_name"))
+        if key == "classname":
+            class_name = req.get("m_name").s
+        if target and key == "classname":
+            req.get("m_matchExpr").s = "npc_dota_hero_" + target
+    if not class_name:
+        raise KV3Error(f"unrecognised speaker in {stem} rules")
+    routes = defaultdict(list)
+    for group in _values(rules.root, "m_ResponseGroups"):
+        rule = group.get("m_pEmbeddedRule")
+        if not rule:
+            continue
+        tests = {t.s.lower() for t in _values(rule, "m_Requirements")}
+        if not tests.intersection(identities):
+            continue
+        if target:
+            requirements = rule.get("m_Requirements")
+            kept = []
+            seen = False
+            for test in requirements.items:
+                if test.s.lower() in identities:
+                    if seen:
+                        continue
+                    test.s = class_name
+                    seen = True
+                kept.append(test)
+            requirements.items = kept
+        conditions = frozenset(tests - identities)
+        for response in _values(group, "m_responses"):
+            if _text(response, "m_type") == "speak":
+                routes[conditions].append(_text(response, "m_value"))
+    if not routes:
+        raise KV3Error(f"no voice responses in {stem} rules")
+    return routes
+
+
+def _restore_start_take(pack, names):
+    """Include the unused horn line as a choice in the existing game-start group."""
+    line = "announcer_dlc_rick_and_morty_game_started_01"
+    if line not in names:
+        return
+    groups = _values(pack.root, "m_ResponseGroups")
+    if any(_text(r, "m_value") == line for g in groups for r in _values(g, "m_responses")):
+        return
+    for group in groups:
+        rule = group.get("m_pEmbeddedRule")
+        if not rule or "isgamestart" not in {t.s.lower() for t in _values(rule, "m_Requirements")}:
+            continue
+        # _02 is a draft response with a follow-up. Use _03, a plain horn response.
+        responses = _values(group, "m_responses")
+        for response in responses:
+            if (_text(response, "m_value") == "announcer_dlc_rick_and_morty_game_started_03"
+                    and _text(response, "m_type") == "speak" and len(response.members) == 2):
+                take = detached(response, pack)
+                take.get("m_value").s = line
+                responses.append(take)
+                return
+
+
+def _voice_rules(stock_data, pack_data, stock_stem, pack_stem, names):
+    stock = kv3_read(resource_data(stock_data))
+    pack = kv3_read(resource_data(pack_data))
+    default = _routes(stock, stock_stem)
+    _restore_start_take(pack, names)
+    # Some shipped rules point at removed takes. Keep timing and team conditions
+    # but use a surviving take of the very same line instead of a dead reference.
+    families = {}
+    for name in sorted(names):
+        families.setdefault(_variant_less(name), name)
+    for group in _values(pack.root, "m_ResponseGroups"):
+        for response in _values(group, "m_responses"):
+            name = _text(response, "m_value")
+            if _text(response, "m_type") == "speak" and name not in names:
+                replacement = families.get(_variant_less(name))
+                if replacement:
+                    response.get("m_value").s = replacement
+    selected = _routes(pack, pack_stem, stock_stem)
+    referenced = {event for group in selected.values() for event in group}
+    if not referenced.intersection(names):
+        raise KV3Error("the pack rules refer to a different bank")
+    aliases = defaultdict(dict)
+    for conditions, targets in default.items():
+        for event in targets:
+            for name in selected.get(conditions, ()):
+                if name in names:
+                    aliases[event][name] = None
+    rebuilt = resource_replace(pack_data, "DATA", 0, kv3_write(pack))
+    return rebuilt, aliases, len(referenced.intersection(names))
+
+
+def _extra_takes(events, paths):
+    """Recover recordings omitted from the bank, confined to its own VO folder."""
+    known = {}
+    families = {}
+    for _, ev in events:
+        for path in _vsnd_files(ev):
+            stem = _base(path).removesuffix(".vsnd")
+            known[stem] = ev
+            families.setdefault(_variant_less(stem), ev)
+    added = 0
+    for path in paths:
+        stem = _base(path).removesuffix(".vsnd")
+        if stem in known:
+            continue
+        # Alternate studio takes in the Rick and Morty folder have these tags.
+        stem = stem.removeprefix("xem_").removeprefix("lame_")
+        line, _, take = stem.rpartition("_")
+        if not take.isdigit() or line.startswith(("count_", "announcer_count_")):
+            continue
+        # A second take (_01_02) belongs to _01. Never drop a team, lane or hero.
+        ev = known.get(stem) or known.get(line) or families.get(line)
+        if ev is None:
+            continue
+        value = ev.get("vsnd_files")
+        if value.kind == "array" and any(v.kind != "string" for v in value.items):
+            continue
+        ev.set("vsnd_files", _files_node(_vsnd_files(ev) + [path], value))
+        ev.members = [(k, v) for k, v in ev.members if k != "vsnd_duration"]
+        added += 1
+    return added
+
+
+def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, stock_script: str,
+                      *, index=None, rules_out=None
                       ) -> Tuple[bytes, Dict[str, int]]:
     """
-    The STOCK script rebuilt with the pack's voice: its own events, renamed to the stock events
-    they belong to, with every variant of a line merged into one event's file list (the D2PFX
-    layout). Returns (the new .vsndevts_c bytes, stats: kept / stock events / pack events /
-    merged lines / tail-matched lines). Raises KV3Error when either side cannot be read.
+    Preserve the pack's native events and append aliases for direct stock game calls.
+    Return the rebuilt bank and coverage counts. Publish the matching rules to
+    rules_out only when both resources have been successfully serialized.
     """
     stock = kv3_read(resource_data(stock_bytes))
     pack = kv3_read(resource_data(pack_bytes))
@@ -199,6 +341,7 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
     pack_events = _events(pack)
     stock_prefix = _stem(stock_script)
     pack_prefix = _stem(pack_script)
+    extra = _extra_takes(pack_events, index.recordings(pack_prefix)) if index is not None else 0
     word = _pack_word(pack_script)
     pack_prefixes = [p for p in (pack_prefix,
                                  pack_prefix.rsplit("_killing_spree", 1)[0],
@@ -206,11 +349,25 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
     shared = ["announcer_killing_spree", "announcer_megakills", "announcer_mega_kills",
               "announcer_killstreak", "announcer", word]
 
+    # Keep native names (including non-standard, event-specific lines) alongside aliases.
+    native_rules = None
+    routes = {}
+    routed = 0
+    if index is not None and rules_out is not None:
+        stock_rules = index.script(rules_path(stock_script))
+        pack_rules = index.script(rules_path(pack_script))
+        if stock_rules and pack_rules:
+            try:
+                native_rules, routes, routed = _voice_rules(
+                    stock_rules, pack_rules, stock_prefix, pack_prefix,
+                    {n.lower() for n, _ in pack_events})
+            except Exception as exc:
+                log.warning("Using event aliases without %s response rules: %s", pack_prefix, exc)
+
     # the pack's events, indexed every way a stock event can be looked up
     by_name: Dict[str, Node] = {}
     by_line: Dict[str, List[Tuple[str, Node]]] = {}
     by_base: Dict[str, List[Tuple[str, Node]]] = {}
-    by_tail: Dict[str, List[Tuple[str, Node]]] = {}
     for name, ev in pack_events:
         low = name.lower()
         if low in by_name:
@@ -219,37 +376,31 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
         line = _line_of(low, pack_prefixes + shared)
         by_line.setdefault(line, []).append((low, ev))
         by_base.setdefault(_spell(_variant_less(line)), []).append((low, ev))
-        by_tail.setdefault(_spell(_tail2(line)), []).append((low, ev))
 
     stats = {"kept": 0, "stock": len(stock_events), "pack": len(pack_events),
-             "merged": 0, "tails": 0, "cores": 0}
+             "merged": 0, "cores": 0, "routed": routed, "rules": len(routes), "extra": extra}
     # the stock's lines, precomputed: families (welcome_01..08 are EIGHT stock lines, so each
     # takes only its own pack event; wicked_01 alone takes the pack's whole wicked family as its
-    # random variants, exactly like the D2PFX reference mods do) and tails (for the spelling
-    # fallbacks: 1stblood / ownage)
+    # random variants).
     stock_families: Dict[str, int] = {}
-    stock_tails: Dict[str, int] = {}
     for n, _ev in stock_events:
         ln = _stock_line(n, stock_prefix, shared)
         b = _spell(_variant_less(ln))
         stock_families[b] = stock_families.get(b, 0) + 1
-        t = _spell(_tail2(ln))
-        stock_tails[t] = stock_tails.get(t, 0) + 1
 
     # the pack's lines as "_token_token_" bodies, for the core match: many packs hang their own
     # words in front of the line (meepo_ann_pick_yr_01, ann_glados_pick_dire_01,
     # dlc_jensen_ann_pick_yr_001), so the stock's line is looked up INSIDE the pack's line
-    pack_bodies: List[Tuple[str, str, Node]] = []
-    pack_lines: Dict[str, str] = {}
-    seen_bodies = set()
-    for name, ev in pack_events:
-        low = name.lower()
-        if low in seen_bodies:
-            continue
-        seen_bodies.add(low)
+    by_token = defaultdict(list)
+    takes = defaultdict(list)
+    for low, ev in by_name.items():
         line = _line_of(low, pack_prefixes + shared)
-        pack_bodies.append(("_" + _padded(line) + "_", low, ev))
-        pack_lines[low] = line
+        padded = _padded(_spell(line))
+        for token in set(padded.split("_")):
+            by_token[token].append(("_" + padded + "_", low, ev))
+        while line.rpartition("_")[2].isdigit() and "_" in line:
+            line = line.rsplit("_", 1)[0]
+            takes[line].append((low, ev))
 
     def core_matches(core: str) -> List[Tuple[str, Node]]:
         """Every pack event whose line contains the stock's core as whole tokens. The last word's
@@ -261,7 +412,7 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
         else:
             plural = single = core
         cands = {"_" + c + "_" for c in (core, plural, single)}
-        return [(low, ev) for body, low, ev in pack_bodies if any(c in body for c in cands)]
+        return [(low, ev) for body, low, ev in by_token.get(toks[0], ()) if any(c in body for c in cands)]
 
     def takes_of(picks: List[Tuple[str, Node]]) -> List[Tuple[str, Node]]:
         """A match widened with its takes: a pack's later recording of the same line is numbered
@@ -271,15 +422,10 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
         out = list(picks)
         have = {low for low, _ in out}
         for low, _ev in picks:
-            line0 = pack_lines.get(low, "")
-            if not line0:
-                continue
-            for plow, pline in pack_lines.items():
-                if plow in have or pline == line0 or not pline.startswith(line0 + "_"):
-                    continue
-                rest = pline[len(line0) + 1:]
-                if rest and all(t.isdigit() for t in rest.split("_")):
-                    out.append((plow, by_name[plow]))
+            line0 = _line_of(low, pack_prefixes + shared)
+            for plow, ev in takes.get(line0, ()):
+                if plow not in have:
+                    out.append((plow, ev))
                     have.add(plow)
         return out
 
@@ -289,41 +435,35 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
         line = low[len(stock_prefix) + 1:] if low.startswith(stock_prefix + "_") else low
         s_line = _line_of(line, shared)
         base = _spell(_variant_less(s_line))
-        tail = _spell(_tail2(s_line))
         numbered_siblings = stock_families.get(base, 0) > 1
-        picks: List[Tuple[str, Node]] = []
-        if numbered_siblings:
+        picks = [(n, by_name[n]) for n in routes.get(low, ())]
+        if picks:
+            stats["merged"] += int(len(picks) > 1)
+        elif numbered_siblings:
             # welcome_01 is one of the stock's own welcome_01..08: it takes its own pack event
             # and nothing else, so the lines do not bleed into one another
             got = by_line.get(s_line)
+            if not got and s_line in _LANE_FAMILIES:
+                got = by_base.get(_LANE_FAMILIES[s_line])
             if got:
                 picks = sorted(got, key=lambda x: _sort_key_line(x[0]))
+                stats["merged"] += int(len(picks) > 1)
         else:
             # the line stands alone: the pack's whole variant family of it is ITS random
             # variants (wicked_01 + wicked_02, anc_attack_yr_01..03 - the D2PFX layout), with
-            # the other spelling of the line folded in (1stblood <- kill_1stblood + firstblood)
+            # the other spelling of the line folded in (1stblood / firstblood)
             got = by_base.get(base) or by_line.get(s_line)
+            if not got and base in _DIRECT_FAMILIES:
+                got = by_base.get(_DIRECT_FAMILIES[base])
             if got:
                 picks = sorted(got, key=lambda x: _sort_key_line(x[0]))
                 if len(picks) > 1:
                     stats["merged"] += 1
-            if stock_tails.get(tail, 0) == 1:
-                for cand in by_tail.get(tail, []):
-                    if not any(cand[0] == p[0] for p in picks):
-                        picks.append(cand)
-                picks.sort(key=lambda x: _sort_key_line(x[0]))
         if not picks:
-            got = by_name.get(pack_prefix + "_" + line)
-            if got is not None:
-                picks = [(pack_prefix + "_" + line, got)]     # an exact pack twin of the name
-        if not picks:
-            got = by_tail.get(tail)
-            # a tail both sides share between DIFFERENT lines is not proof: only one candidate
-            # on each side may carry it
-            if got and len(got) == 1 and stock_tails.get(tail, 0) == 1:
-                picks = got
-                stats["tails"] += 1
-        if not picks:
+            twin = by_name.get(pack_prefix + "_" + line)
+            if twin is not None:
+                picks = [(pack_prefix + "_" + line, twin)]     # an exact pack twin of the name
+        if not picks and not native_rules:
             # the core match: the stock's line (its variant suffix kept when the stock numbers
             # the family, taken off when it does not) inside the pack's own line. Two tokens, or
             # one long one, so nothing generic can pass for a line.
@@ -339,7 +479,8 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
                         stats["merged"] += 1
         if not picks:
             continue                                       # the pack has no voice for this line
-        picks = takes_of(picks)
+        if low not in routes:
+            picks = takes_of(picks)
 
         files: List[str] = []
         for _, pe in picks:
@@ -364,10 +505,15 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
         members.append((name, node))
         stats["kept"] += 1
 
-    if not members:
+    if not members and not native_rules:
         raise KV3Error("no stock event matched any event of the pack")
-    stock.root.members = members
-    return resource_replace(stock_bytes, "DATA", 0, kv3_write(stock)), stats
+    # Keep each native event intact, including duration, type, variants and pitch.
+    stock.root.members = [(name, detached(ev, pack)) for name, ev in pack_events]
+    stock.root.members.extend((name, ev) for name, ev in members if name.lower() not in by_name)
+    result = resource_replace(stock_bytes, "DATA", 0, kv3_write(stock))
+    if native_rules:
+        rules_out[rules_path(stock_script)] = native_rules
+    return result, stats
 
 
 class SoundEventIndex:
@@ -376,11 +522,22 @@ class SoundEventIndex:
     def __init__(self, readers):
         self.readers = readers
         self._cache: Dict[str, Optional[bytes]] = {}
+        self._folders = None
+
+    def recordings(self, stem):
+        if self._folders is None:
+            folders = defaultdict(set)
+            for reader in self.readers:
+                for path in reader.files:
+                    if path.startswith("sounds/vo/announcer") and path.endswith(".vsnd_c"):
+                        folders[path.rsplit("/", 1)[0]].add(path[:-2])
+            self._folders = folders
+        return sorted(self._folders.get("sounds/vo/" + stem, ()))
 
     def script(self, path: str) -> Optional[bytes]:
         low = str(path).replace("\\", "/").strip("/").lower()
-        if not low.endswith(".vsndevts_c"):
-            low = low + "_c" if low.endswith(".vsndevts") else low
+        if low.endswith((".vsndevts", ".vrr")):
+            low += "_c"
         if low in self._cache:
             return self._cache[low]
         data = None
@@ -399,8 +556,8 @@ def pack_scripts_of(mods: List[dict]) -> List[str]:
         if str(v.get("type", "")).lower() != "announcer":
             continue
         mod = str(v.get("modifier") or "").replace("\\", "/").strip().lower()
-        if mod.endswith(".vsndevts"):
-            scripts.append(mod)
+        if mod.endswith((".vsndevts", ".vsndevts_c")):
+            scripts.append(mod.removesuffix("_c"))
         elif mod and "/" not in mod:                                   # bare pack name ("announcer_dlc_axe")
             base = mod.rstrip("/")
             scripts.append(f"soundevents/voscripts/game_sounds_vo_{base}.vsndevts")

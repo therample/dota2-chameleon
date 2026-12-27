@@ -1,9 +1,9 @@
 # Architecture
 
 ```
-Game VPKs ──► database.py ──► picks (active_overrides) ──► applier.py ──► pak01_dir.vpk ──► gameinfo + dota.signatures
+Game VPKs ──► database.py ──► picks (active_overrides) ──► applier.py ──► pak01_dir.vpk ──► gameinfo (managed block)
               (items, slots,    hero::<hero>::<slot>        itemdef.py     scripts/items/items_game.txt
-               categories)      taunt::<hero>               extras.py      + replaced resources
+               categories)      gem::<hero>::socket         extras.py      + replaced resources
                                 cat::<category>::<prefab>
                                 kinetic::<hero>::<gem>
 ```
@@ -12,6 +12,8 @@ Game VPKs ──► database.py ──► picks (active_overrides) ──► app
 * **itemdef.py** is pure logic: prefab resolution, style flattening, `build_override`, default discovery
   (`find_default_ids`: slot → prefab → `(type, asset)` signature), particle swaps scoped per hero.
 * **slots.py** – a hero's loadout is the union of its default-item slots and the real cosmetic slots of its items.
+* **catalog.py** identifies internal components, aliases and valid owners. The database keeps raw definitions separate from the [visible catalog](CATEGORIES.md).
+* **chromium.py** assembles the local CSS and JS files listed in `ui/index.html`. Shared control surfaces live in `theme.css`, motion in `motion.css` and `motion.js`. The bridge supplies game data to the page over WebChannel. See [fonts](fonts.md).
 * **applier.py** – `commit()` reports progress as `@@<percent>|<stage>|<detail>`; the bridge turns it into a Qt signal.
 * **extras.py** – river (game water materials), main-menu background (the game's own three layouts patched
   through panorama.py, plus your video/picture under `d2chameleon/`).
@@ -20,12 +22,14 @@ Game VPKs ──► database.py ──► picks (active_overrides) ──► app
   and restore. A pack whose folder is not on disk is read from the game's own VPKs, and the pack Dota itself
   keeps live (the one equipped in the game, whose own bytes sit over the stock files) is recognised - installing
   another pack over it returns the warning that explains why the chosen one would not show.
-* **soundevents.py / prismatic.py** – the pack-voice file swaps (stock event scripts are never written) and the
-  prismatic colour baking, including d2mm's "arcana as the hero's own look" for Terrorblade and Techies
+* **soundevents.py** builds replacement event banks and response rules in the mod archive. The selected voice recordings stay in the mounted game VPKs.
+* **prismatic.py** handles colour baking, including d2mm's "arcana as the hero's own look" for Terrorblade and Techies
   (models under the hero's names, the ambient particle with the arcana's own as children, the demon forms
   hung when their items are picked, everything baked). A colour reaches EVERY gem-coloured set of the hero
   (`hero_sets` / `recolor_sets`: one walk over the VPKs, a file under two sets takes the closer one).
-* **signatures.py** – appends/removes exactly one line in `dota.signatures`.
+* **gameinfo.py** marks its own search paths, checks conflicts and preserves the surrounding bytes. The legacy **signatures.py** option defaults to off on a new profile.
+* **selection.py** migrates overrides, conflicts, styles, disabled entries and gem colors for presets and the last applied selection.
+* **vpk_io.py** reads VPK v1/v2 and streams a standalone v2 archive. **kv3bin.py** handles Source 2 blocks and **deps.py** follows external references for full packing.
 * **kinetic.py** – the game's REAL kinetic gems: items_game's top-level `asset_modifiers` registry
   (name, loc_key, activity modifiers - d2mm's item_builder_kinetic.rs) read by `gem_registry()`;
   which hero a gem belongs to is answered by the hero's compiled model (`model_modifiers()` -

@@ -1,3 +1,6 @@
-pyinstaller --clean --noconfirm --onefile --console --hide-console hide-early --noupx --icon=changer.ico --name=ChameleonV0.00 --add-data "chameleon\ui;chameleon\ui" run.py 
-
-TEST command. Can changed.
+# Windows x64, CPython 3.15.2, PowerShell in repository root
+py -3.15 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm Chameleon.spec
+Get-FileHash .\dist\Chameleon-16.2.0-win-x64.exe -Algorithm SHA256

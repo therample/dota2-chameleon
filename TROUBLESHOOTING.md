@@ -1,72 +1,31 @@
-# Problems and solutions
+# Помощь · Troubleshooting
 
-**A cursor pack does not show in the game**
-A pack you have **equipped inside Dota 2** wins over any pack installed from here: the game itself writes the equipped
-pack's files over the stock cursors on every launch. Chameleon recognises this and says so in *Settings → Last result*.
-Unequip the cursor pack in Dota 2 (your loadout's cursor slot), then press **Apply** again – the pack chosen here then shows.
-A pack whose folder disappeared from the game is read from the game's own packed files instead, so it still installs.
+[Русский README](README.md) · [English README](README.en.md)
 
-**Pictures of skins are missing or look strange**
-If an item lists an old picture name, Chameleon looks for the picture inside that item's own folder. A few items may still show a letter
-instead of a picture – that means the game has no picture for them.
-Open **Settings → Pictures**. Item pictures always come from your game; hero pictures come from Steam first and from your game
-as a backup. Press *Clear picture cache* after changing something. Tinted hero pictures are fixed automatically.
+## Русский
 
-**Music (or another section) has only a few things**
-Music packs are found through the music folders in your game files. If the section is still short, send the output of
-`python -m chameleon.diagnose "<your Dota folder>" --find music` in an issue – it shows exactly what happened to every music-like item.
+| Симптом | Что проверить |
+|---|---|
+| Каталог не открывается | Выберите корень Dota 2, содержащий `game\dota\pak01_dir.vpk`. Дождитесь окончания обновления Steam. При повреждении архивов проверьте целостность файлов в Steam. |
+| Предметы устарели, названия не сменились | Выберите нужный язык предметов. Нажмите **Настройки → Обслуживание → Пересобрать список** и перезапустите Chameleon. При необходимости сначала сохраните пресет. |
+| Нет картинки или реплики | Проверьте источник изображений и очистите кеш иконок. Не у каждого предмета есть изображение. Для звука проверьте микшер Windows. Следующая реплика доступна у поддерживаемых голосовых наборов. |
+| Мод исчез | При выходе по умолчанию выполняется сброс. Загрузите пресет и нажмите **Применить**. Проверьте переключатель мода, состояние после обновления и **Последний результат**. |
+| Сбой установки или сброса | Закройте Dota 2, дождитесь окончания сборки, проверьте место на диске и права на запись. Если другой менеджер изменил пути поиска, восстановите его изменения средствами этого менеджера. Повторите сброс. Сохраните резервные копии. |
+| Клиент сообщает о нарушении целостности | Уберите мод через **Сброс**, затем в Steam откройте свойства Dota 2 → **Установленные файлы** и запустите проверку целостности. |
+| Окно мерцает | Включите **Программную отрисовку** и перезапустите приложение. Для проверки фона попробуйте PNG или JPEG. Для преобразования видео нужен внешний FFmpeg. |
 
-**A catalog section is empty or has only a few things**
-Dota names things differently from version to version. Open an issue and attach the output of
-`python -m chameleon.diagnose "<your Dota folder>" --find music` (use the word you are missing, for example `blink`).
-Also try *Settings → Rebuild list*.
+Если проблема осталась, укажите версию, имя предмета, категорию и действия до сбоя. Журнал находится в `%USERPROFILE%\.chameleon\chameleon.log`. Перед публикацией удалите персональные пути и параметры запуска.
 
-**The main menu background is a black screen**
-Dota only plays a special kind of video. Install the free program [ffmpeg](https://ffmpeg.org/download.html) and choose any
-video or picture again – Chameleon prepares it for you. If it is still black, in *World → How to change it* choose
-*Replace game video*. You also need the menu files (*World → Download menu files*, needs internet).
+## English
 
-**An emblem or effect shows on other players but not on me**
-Open Settings → *Emblems and effects on heroes* and choose *On hero items* (or *Both*), press **Apply** and restart Dota 2. The
-effect then also shows in matches with other players, but it may look attached to the item. *In the equipped slot* (default)
-is the one that appears in your Dota loadout.
+| Symptom | What to check |
+|---|---|
+| Catalog fails to load | Select the Dota 2 root containing `game\dota\pak01_dir.vpk`. Let Steam finish updating and verify game files if an archive is damaged. |
+| Outdated items or names | Select the item language. Choose **Settings → Maintenance → Rebuild list** and restart. Save a preset first if needed. |
+| Missing artwork or audio | Check the image source and clear the icon cache. Some entries lack artwork. Check the Windows volume mixer. Next line is available for supported voice packs. |
+| Mod disappeared | Restore on exit is enabled by default. Load a preset and click **Apply**. Check the mod switch, update status and **Last result**. |
+| Apply or Restore fails | Close Dota 2, let the build finish and check disk space and write permissions. If another manager owns the search paths, restore its changes using that manager. Retry Restore. Keep backups. |
+| Client integrity warning | Click **Restore**, then open Dota 2 properties in Steam and verify integrity under **Installed Files**. |
+| Window flickers | Enable **Software rendering** and restart. For menu background problems, try PNG or JPEG. Converting video needs external FFmpeg. |
 
-**Roshan, ancient or tormentor skin does nothing**
-*Settings → Special items* should be *Automatic*. The build report (Settings → Last result) says what was done.
-
-**Gems for Terrorblade / Techies**
-Open the hero and choose the **Gems** tab. One gem per hero. The *Custom colour* card bakes a colour of your own into
-**every cosmetic of that hero which changes colour with the gem** (the arcana, and the other gem-coloured items such as
-Span of Sorrow and Scythes of Sorrow) – the card lists them.
-
-**Kinetic gems (Fishstick, Rampant, Twister …)**
-The same **Gems** tab lists the game's real kinetic gems for the hero, read out of the game's own table. A gem is
-offered **only when the hero's own model carries its animations** – that is why some heroes have several and others
-none, and why a gem that changes nothing is never shown. Applying one rewrites the hero's model so the gem's
-animations play without the gem (a pure file replacement, valid in every match mode). Gems that only change a taunt
-are left out: a taunt plays only while one is equipped.
-
-**Dota 2 says the game files are changed / I cannot find an online match**
-Press **Restore**, then in Steam choose *Verify integrity of game files*, then **Apply** again. Make sure
-*Settings → Allow online play with the mod* is on.
-
-**After a Dota 2 update nothing works**
-Two things happen on an update, and both are answered on their own at the next start: the update
-replaces `gameinfo_branchspecific.gi`, which unhooks the mod folder (the search-path lines are put
-back, nothing else touched), and the applied files belong to yesterday's game (the same picks are
-re-applied in the background, so arcanas and skills keep working - ranked included). A note at
-the top appears while that runs; you can also press **Apply** yourself. *Settings → Re-apply
-after a Dota update* switches the second part off.
-
-**Skins break after rejoining a match**
-Keep *Settings → Keep models after reconnect* on and press **Apply** again.
-
-**The main menu is black after I set a background**
-Use a video under about 12 MB / 30 seconds (Chameleon shrinks it if ffmpeg is installed). The background plays in the main menu, not in the hero view.
-
-**Switch one item off**
-Open *Selected* and use the switch of that item (it stays in the list but is left out of the next build). *Remove the mod from the game* takes everything out.
-
-**Item pictures are missing**
-Settings → *Item pictures from*: *Game*, *Web* (the Dota wiki first, then the Steam market,
-looked up by the item's ENGLISH name - both are English-only) or *Game + web*.
+For a [bug report](https://github.com/therample/dota2-chameleon/issues), include the version, item, category and steps. Redact personal paths and launch parameters from any excerpt of `%USERPROFILE%\.chameleon\chameleon.log`.

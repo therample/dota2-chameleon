@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
+from .common import APP_VERSION
+
 MARKET_RENDER = "https://steamcommunity.com/market/search/render/?query={name}&appid=570&norender=1&count=10"
 CLEAN_SIZE = "256x256"            # no "f": the picture keeps its transparency
 MARKET_LISTING = "https://steamcommunity.com/market/listings/570/{name}"
@@ -203,11 +205,11 @@ def quote_pairs(pairs) -> str:
     return urlencode(pairs)
 
 
-def project_ua(app_version: str = "16.0") -> str:
+def project_ua(app_version: str = APP_VERSION) -> str:
     return PROJECT_UA.format(version=app_version)
 
 
-def source_plan(name: str, app_version: str = "16.0", with_render: bool = False) -> List[Tuple[str, str, str]]:
+def source_plan(name: str, app_version: str = APP_VERSION, with_render: bool = False) -> List[Tuple[str, str, str]]:
     """
     Every ask for one item, in order: (url, user-agent, how to read the answer).
       "raw"       -> the answer IS the picture;

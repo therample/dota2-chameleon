@@ -4,6 +4,7 @@ Command-line inspector (no Qt, no changes to the game):
     python -m chameleon.diagnose "C:/Program Files (x86)/Steam/steamapps/common/dota 2 beta" "Item Name or part of it"
     python -m chameleon.diagnose "<dota path>" --categories      # which prefab/slot names map to which catalog category
     python -m chameleon.diagnose "<dota path>" --find music      # every item mentioning a word and what became of it
+    python -m chameleon.diagnose "<dota path>" --audit           # counts, exclusion reasons and sample item IDs
 
 Prints what Chameleon would write for the item: slot, rarity, styles, every asset_modifier by type,
 the particles it replaces, and which referenced files exist in the game. Send this output when an item
@@ -22,6 +23,49 @@ from .iconsrc import IconSource, candidates_from_inventory_path, _clean
 from .vtex import describe_vtex_c
 
 
+def catalog_listing(db: SkinDatabase) -> dict[str, list[str]]:
+    """Map unique item keys to actual UI targets. A declared slot is not proof of visibility."""
+    listed: dict[str, list[str]] = {}
+    for _, groups in db.CATEGORY_GROUPS:
+        for group in groups:
+            for name in db.category_items(group):
+                listed.setdefault(name, []).append(group)
+    for hero in db.heroes:
+        for item in db.get_hero_skins(hero):
+            slot = "personas" if item.is_persona else "arcanas" if item.is_arcana else db.resolve_slot(hero, item.item_slot)
+            listed.setdefault(item.name, []).append(f"{hero}:{slot}")
+    return listed
+
+
+def exclusion(db: SkinDatabase, item) -> str:
+    if item.name in db.filter_reasons:
+        return db.filter_reasons[item.name]
+    if item.name in db.taunts:
+        return "unsupported_taunt"
+    if db._not_a_skin(item):
+        return "non_cosmetic"
+    if item.used_by_hero:
+        return "no_hero_slot"
+    return "unmapped"
+
+
+def audit(dota: Path) -> int:
+    db = SkinDatabase(dota)
+    if not db.initialize():
+        return 1
+    listed = catalog_listing(db)
+    omitted: dict[str, list[int]] = {}
+    for item in db.items.values():
+        if item.name not in listed:
+            omitted.setdefault(exclusion(db, item), []).append(item.item_id)
+    print(f"Definitions: {len(db.items)}, heroes: {len(db.heroes)}, visible: {len(listed)}")
+    for reason, ids in sorted(omitted.items()):
+        print(f"{reason:26} {len(ids):6}  sample ids: {', '.join(map(str, ids[:6]))}")
+    for alias, primary in db.catalog_aliases.items():
+        print(f"#{db.items[alias].item_id} {alias} -> #{db.items[primary].item_id} {primary}")
+    return 0
+
+
 def find_items(dota: Path, word: str) -> int:
     """Every item mentioning `word` anywhere (name, prefab, slot, type, modifier strings) and what became of it."""
     db = SkinDatabase(dota)
@@ -30,23 +74,17 @@ def find_items(dota: Path, word: str) -> int:
         return 1
     w = word.lower()
     shown = 0
-    print(f"{'name':38} {'prefab':22} {'slot':16} {'category':14} note")
+    listed = catalog_listing(db)
+    print(f"{'id':6} {'name':38} {'prefab':22} {'slot':16} result")
     for it in db.items.values():
         raw = it.raw_item_data or {}
         hay = " ".join([it.name, it.localized_name or "", it.prefab, it.item_slot or "", str(raw.get("item_type_name", ""))] + db._all_strings(raw.get("visuals", {}))).lower()
-        if w not in hay:
+        if w not in hay and w.lstrip("#") != str(it.item_id):
             continue
-        cat = db.category_of(it) or "-"
-        note = []
-        if str(raw.get("baseitem", "")) == "1":
-            note.append("BASEITEM(default: never listed)")
-        if raw.get("used_by_heroes"):
-            note.append("hero-bound")
-        if db.is_system_item(it, strict=False):
-            note.append("filtered as system item")
-        if cat != "-" and cat in db.categories and it.name in db.categories[cat]:
-            note.append("LISTED")
-        print(f"{it.name[:38]:38} {it.prefab[:22]:22} {(it.item_slot or '-')[:16]:16} {cat:14} {', '.join(note)}")
+        status = ", ".join(listed.get(it.name, [])) or exclusion(db, it)
+        if it.name in db.catalog_aliases:
+            status += " -> " + db.catalog_aliases[it.name]
+        print(f"{it.item_id:6} {it.name[:38]:38} {it.prefab[:22]:22} {(it.item_slot or '-')[:16]:16} {status}")
         shown += 1
     print(f"\n{shown} item(s) mention '{word}'. Send this output if a category misses items.")
     return 0
@@ -59,7 +97,7 @@ def categories(dota: Path) -> int:
     if not db.initialize():
         print("Could not load the game database")
         return 1
-    seen = Counter()
+    seen: Counter[tuple[str, str, str, str]] = Counter()
     for it in db.items.values():
         raw = it.raw_item_data or {}
         if raw.get("used_by_heroes"):
@@ -84,22 +122,16 @@ def icon_report(db, sample: int = 150) -> str:
     for it, path in with_path:
         base = _clean(path)
         tried = candidates_from_inventory_path(path)
-        if any(src._find(c) for c in tried):
-            counts["exact"] += 1
-        elif "/" in base and src._same_folder_pick(base):
-            counts["same folder"] += 1
-        elif src._stem_pick(base):
-            counts["same file name"] += 1
-        else:
-            counts["none"] += 1
+        method = next((how for how, candidate in src._paths(tried, base) if src._find(candidate)), "none")
+        counts[method] += 1
+        if method == "none":
             lost.append((it.name, path))
-    random.seed(7)
-    probe = random.sample(with_path, min(sample, len(with_path)))
+    probe = random.Random(7).sample(with_path, min(sample, len(with_path)))
     bad = []
     for it, path in probe:
         e = src.explain(path)
-        if e["used"] and not e["decodes"]:
-            bad.append((it.name, e["used"]))
+        if not e["decodes"]:
+            bad.append((it.name, e["used"] or path))
     lines = [f"Items: {len(rows)}, with an icon path: {len(with_path)}, without: {len(rows) - len(with_path)}",
              "Where the picture is found: " + ", ".join(f"{k} {v}" for k, v in counts.items()),
              f"Decode test on {len(probe)} items: {len(probe) - len(bad)} ok, {len(bad)} cannot be read"]
@@ -117,6 +149,8 @@ def main(argv=None):
         return 2
     if argv[1] == "--categories":
         return categories(Path(argv[0]))
+    if argv[1] == "--audit":
+        return audit(Path(argv[0]))
     if argv[1] == "--icons":
         db = SkinDatabase(Path(argv[0]))
         if not db.initialize():
@@ -136,6 +170,9 @@ def main(argv=None):
         return 1
     ap = SkinApplier(dota, db, {})
     loaded = ap._load_items_game()
+    if not loaded:
+        print('Cannot read items_game.txt')
+        return 1
     _, root, items, prefabs = loaded
     hits = [i for i in db.items.values() if query in i.name.lower() or query in (i.localized_name or "").lower()][:8]
     if not hits:

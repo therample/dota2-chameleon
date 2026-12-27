@@ -1,6 +1,7 @@
 import re
 
 from .common import *
+from .catalog import enabled_heroes
 from .itemdef import (resolve_prefabs, family_fallback, looks_like_loadout_slot,
                       is_persona_part_slot, fallback_slot)
 
@@ -20,7 +21,7 @@ from .itemdef import (resolve_prefabs, family_fallback, looks_like_loadout_slot,
 # on the hero page under their own group, exactly like weapon/head.
 NON_LOADOUT_SLOTS = {"taunt", "courier", "ward", "weather", "terrain", "music", "tower_skin", "announcer",
                      "kill_streak", "mega_kills", "loading_screen", "emoticon", "hud_skin", "cursor_pack",
-                     "persona_selector", "bundle"}
+                     "persona_selector", "bundle", "pet_effigy"}
 
 SLOT_ORDER = ["weapon", "offhand_weapon", "head", "shoulder", "back", "arms", "armor", "belt", "neck",
               "gloves", "legs", "misc"]
@@ -29,6 +30,24 @@ SLOT_ORDER = ["weapon", "offhand_weapon", "head", "shoulder", "back", "arms", "a
 _FALLBACK = {"offhand": "offhand_weapon", "shoulders": "shoulder", "hands": "gloves", "waist": "belt",
              "boots": "legs", "feet": "legs", "helmet": "head", "hat": "head", "mask": "head",
              "cape": "back", "cloak": "back", "chest": "armor"}
+
+# A few legacy defaults have no ItemSlots entry, or share a generic label
+# even though the default model describes a distinct part. Never change its id.
+_PARTS = {
+    "tiny": {"armor": ("Body", "Тело"), "arms": ("Left arm", "Левая рука"),
+             "offhand_weapon": ("Right arm", "Правая рука"), "weapon": ("Tree", "Дерево")},
+    "axe": {"armor": ("Shoulder guard", "Наплечник")},
+    "alchemist": {"armor": ("Saddle", "Седло"), "body_head": ("Ogre head", "Голова огра")},
+    "keeper_of_the_light": {"armor": ("Mount armor", "Броня скакуна")},
+    "snapfire": {"armor": ("Throne", "Трон")},
+    "techies": {"arms": ("Remote Mines", "Дистанционные мины")},
+    "gyrocopter": {"ability2": ("Homing Missile", "Самонаводящаяся ракета"),
+                   "back": ("Chassis", "Корпус")},
+}
+
+
+def canonical_slot(slot: str | None) -> str:
+    return str(slot or "").strip().lower()
 
 
 def slot_title(slot: str) -> str:
@@ -50,6 +69,49 @@ def slot_sort_key(slot: str):
 class DynamicSlotResolver:
     def __init__(self):
         self.hero_slots: Dict[str, Dict[str, List[str]]] = {}
+        self.tokens = {}
+        self.hidden_slots: set[tuple[str, str]] = set()
+        self.labels = {}
+
+    def read_slot_text(self, hero_root: dict):
+        self.tokens.clear()
+        self.hidden_slots.clear()
+        for hero, data in hero_root.items():
+            slots = data.get("ItemSlots") if isinstance(data, dict) else None
+            if not isinstance(slots, dict):
+                continue
+            for entry in slots.values():
+                if not isinstance(entry, dict):
+                    continue
+                slot = canonical_slot(entry.get("SlotName"))
+                if slot and str(entry.get("DisplayInLoadout", "1")) == "0":
+                    self.hidden_slots.add((hero, slot))
+                token = str(entry.get("SlotText") or "").strip()
+                if slot and token:
+                    self.tokens[hero, slot] = (token[1:] if token.startswith("#") else
+                                               "DOTA_Tooltip_ability_" + token).lower()
+
+    def title(self, hero: str, slot: str, language="en") -> str:
+        slot = canonical_slot(slot)
+        token = self.tokens.get((hero, slot), "")
+        part = _PARTS.get(hero.removeprefix("npc_dota_hero_"), {}).get(slot)
+        if part and (not token or token in {"loadoutslot_" + slot, "loadoutslot_head"}
+                     or token not in self.labels.get("en", {})):
+            return part[int(language == "ru")]
+        labels = self.labels.get(language, {})
+        english = self.labels.get("en", {})
+        persona = re.search(r"_persona_(\d+)$", slot)
+        base = slot[:persona.start()] if persona else slot
+        for key in (token, "loadoutslot_" + base):
+            title = labels.get(key) or english.get(key)
+            if title and title != "N/A":
+                if persona and not re.search(r"persona|личност", title, re.I):
+                    suffix = "личность" if language == "ru" else "persona"
+                    if persona[1] != "1":
+                        suffix += " " + persona[1]
+                    title += f" ({suffix})"
+                return title
+        return slot_title(slot)
 
     def build_from_items_game(self, items_data: dict):
         self.hero_slots.clear()
@@ -72,15 +134,14 @@ class DynamicSlotResolver:
             if not is_default:
                 continue
             full = d if d.get("item_slot") and d.get("used_by_heroes") else resolve_prefabs(d, prefabs)
-            slot = str(full.get("item_slot", "")).strip()
+            slot = canonical_slot(full.get("item_slot"))
             if not slot:
                 # 2026 schema has no prefabs section: an old default weapon whose slot came
                 # from the prefab would leave the hero without its weapon slot
                 slot = fallback_slot(full)
-            ub = full.get("used_by_heroes", {})
-            if not slot or not isinstance(ub, dict):
+            if not slot:
                 continue
-            for hero in ub:
+            for hero in enabled_heroes(full):
                 self.hero_slots.setdefault(hero, {}).setdefault(slot, []).append(item_id)
         log.info("Slot map: %d heroes, %d distinct slots", len(self.hero_slots),
                  len({s for h in self.hero_slots.values() for s in h}))
@@ -90,13 +151,14 @@ class DynamicSlotResolver:
         return {s: ids[0] for s, ids in self.hero_slots.get(hero_name, {}).items() if ids}
 
     def get_default_ids(self, hero_name: str, slot: str) -> List[str]:
-        return list(self.hero_slots.get(hero_name, {}).get(slot, []))
+        return list(self.hero_slots.get(hero_name, {}).get(canonical_slot(slot), []))
 
     def persona_slot_ids(self, hero_name: str, slot: str, persona_no: int = 1):
         """(default item ids, slot) of the persona counterpart of a base loadout slot: 'weapon'
         while persona 1 is on becomes 'weapon_persona_1' - the slot whose default item is the
         persona's own part for it. None when the hero's persona has no such part (nothing to
         redirect a pick to)."""
+        slot = canonical_slot(slot)
         if not slot or slot == "persona_selector" or is_persona_part_slot(slot):
             return None
         have = self.hero_slots.get(hero_name) or {}
@@ -116,12 +178,13 @@ class DynamicSlotResolver:
         a real loadout slot (weapon, head, misc ...): the build step then falls back to a related default
         (see targets_for) or reports clearly that there is no target. Non-loadout names (hud_skin_slot ...) -> None.
         """
+        requested_slot = canonical_slot(requested_slot)
         have = self.hero_slots.get(hero_name)
         if not have:
             return requested_slot
         if requested_slot in have:
             return requested_slot
-        alt = _FALLBACK.get(requested_slot.lower().strip())
+        alt = _FALLBACK.get(requested_slot)
         if alt and alt in have:
             return alt
         if requested_slot not in NON_LOADOUT_SLOTS and looks_like_loadout_slot(requested_slot):
@@ -130,10 +193,13 @@ class DynamicSlotResolver:
 
     def targets_for(self, hero_name: str, slot: str):
         """(default item ids, slot actually used). Exact slot first, then the same family, else ([], slot)."""
+        slot = canonical_slot(slot)
         have = self.hero_slots.get(hero_name, {})
         if have.get(slot):
             return list(have[slot]), slot
-        loadout = [s for s in have if s not in NON_LOADOUT_SLOTS]
+        if is_persona_part_slot(slot) or slot.startswith("ability_effects"):
+            return [], slot
+        loadout = [s for s in have if s not in NON_LOADOUT_SLOTS and not is_persona_part_slot(s)]
         alt = family_fallback(slot, loadout)
         if alt and have.get(alt):
             return list(have[alt]), alt
@@ -145,9 +211,9 @@ class DynamicSlotResolver:
             out += self.hero_slots[hero_name][s]
         return out
 
-    def get_arcana_base_slot(self, hero_name: str, item_data: dict = None) -> str:
+    def get_arcana_base_slot(self, hero_name: str, item_data: Optional[dict] = None) -> str:
         if item_data and item_data.get("item_slot"):
-            return str(item_data["item_slot"])
+            return canonical_slot(item_data["item_slot"])
         slots = self.loadout_slots(hero_name)
         for preferred in ("weapon", "head", "armor", "offhand_weapon"):
             if preferred in slots:

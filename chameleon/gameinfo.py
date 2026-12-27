@@ -3,6 +3,8 @@ from .signatures import SignatureManager
 
 MARKER = "Chameleon"          # written beside every line we add so it can be found and removed again
 _TAG = f"// {MARKER}"
+_BEGIN = "// Chameleon SearchPaths begin"
+_END = "// Chameleon SearchPaths end"
 
 
 def _find_block(text: str, keyword: str) -> Tuple[int, int]:
@@ -51,6 +53,14 @@ def with_mod_folder(block: str, folder: str) -> str:
 
 def strip_patch(text: str) -> str:
     """Remove our SearchPaths block (and nothing else) from a branchspecific file."""
+    if _BEGIN in text or _END in text:
+        if text.count(_BEGIN) != 1 or text.count(_END) != 1 or text.index(_BEGIN) > text.index(_END):
+            raise ValueError("Incomplete Chameleon registration. Check gameinfo before retrying.")
+        start = text.index(_BEGIN)
+        end = text.index(_END) + len(_END)
+        # The newline and indentation after the end marker are ours.
+        suffix = text[end:]
+        text = text[:start] + re.sub(r"^\r?\n\t", "", suffix, count=1)
     for _ in range(8):
         if _TAG not in text:
             break
@@ -59,7 +69,7 @@ def strip_patch(text: str) -> str:
         if kw == -1:
             break
         a, b = _find_block(text[kw:], "SearchPaths")
-        if a < 0:
+        if a < 0 or not kw <= mark < kw + b or MOD_FOLDER_NAME not in text[kw:kw + b]:
             break
         start, end = kw, kw + b
         while start > 0 and text[start - 1] in " \t\r\n":
@@ -76,9 +86,9 @@ def patched_branch(branch_text: str, block: str) -> str:
     if a < 0:
         raise ValueError("gameinfo_branchspecific.gi: FileSystem block not found")
     close = b - 1
-    head = re.sub(r"[ \t]+$", "", branch_text[:close])
+    head = branch_text[:close]
     indented = "\r\n".join(("\t\t" + l.strip()) if l.strip() else l for l in block.splitlines())
-    return head + indented + "\r\n\t" + branch_text[close:]
+    return head + _BEGIN + "\r\n" + indented + "\r\n\t" + _END + "\r\n\t" + branch_text[close:]
 
 
 class GameInfoManager:
@@ -91,14 +101,13 @@ class GameInfoManager:
       * the original branchspecific file is backed up exactly once, and never from an already-patched file;
       * restore() strips only our own lines, so a file changed by Valve or another tool is left intact.
 
-    NOTE: this does not touch Valve's integrity lists (dota.signatures). Whether the client accepts a
-    modified gameinfo_branchspecific.gi is Valve's call; if the game shows an integrity/VAC notice,
-    use "Restore" and verify the game files in Steam.
+    The optional legacy signatures setting defaults to off. Use Restore and
+    verify the game files in Steam if the client reports an integrity error.
     """
     BRANCH = "gameinfo_branchspecific.gi"
     MAIN = "gameinfo.gi"
 
-    def __init__(self, dota_path: Path, sign: bool = True, folder: str = MOD_FOLDER_NAME):
+    def __init__(self, dota_path: Path, sign: bool = False, folder: str = MOD_FOLDER_NAME):
         self.folder = folder
         self.sign = sign
         self.dota_path = Path(dota_path)
@@ -137,6 +146,8 @@ class GameInfoManager:
             return False
         self.backup()
         current = strip_patch(self._read(self.branch_path))
+        if _find_block(current, "SearchPaths")[0] >= 0:
+            raise ValueError("Another SearchPaths block is active in gameinfo_branchspecific.gi")
         block = with_mod_folder(search_paths_block(self._read(self.main_path)), self.folder)
         self._write(self.branch_path, patched_branch(current, block))
         if self.sign:

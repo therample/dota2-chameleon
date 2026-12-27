@@ -5,7 +5,7 @@ so the UI never waits for Discord.
 """
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from .common import log
 
@@ -39,7 +39,7 @@ class DiscordRPC:
         self._wake = threading.Event()
         self._stop = False
         self._thread: Optional[threading.Thread] = None
-        self._rpc = None
+        self._rpc: Any = None
         self._start_time = time.time()
         self._last_sent = 0.0
         self._sent_state: Optional[str] = None
