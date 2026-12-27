@@ -1,13 +1,13 @@
 import ctypes
-import tempfile
-import os
 from ctypes import wintypes
 
 from . import chromium
+from .atomic import atomic_write
 
 chromium.configure()
 
 from .qt import *
+from PySide6.QtCore import QEvent
 from .common import *
 from .vpk_io import *
 from .kv import *
@@ -24,8 +24,7 @@ from .steam import *
 class ChameleonWindow(QMainWindow):
     db_loaded_signal = Signal(bool)
     status_signal = Signal(str)
-    apply_result_signal = Signal(bool)
-    launch_result_signal = Signal(bool)
+    database_ready = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -34,6 +33,8 @@ class ChameleonWindow(QMainWindow):
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1000, 640)
         self.resize(1200, 800)
+        self._loading = False
+        self._closing = threading.Event()
         self.config = self.load_config()
         self.database = None
         self.applier = None
@@ -51,18 +52,25 @@ class ChameleonWindow(QMainWindow):
         self.db_loaded_signal.connect(self._on_db_loaded)
         self.db_loaded_signal.connect(self.bridge.dbLoaded)
         self.status_signal.connect(lambda msg: self.bridge.statusChanged.emit(msg))
-        self.apply_result_signal.connect(self.bridge.applyResult)
-        self.launch_result_signal.connect(self.bridge.launchResult)
+        self.database_ready.connect(self._publish_database)
         self.auto_detect_paths()
 
 
     def load_config(self):
         cfg = DEFAULT_CONFIG.copy()
-        if CONFIG_FILE.exists():
-            try:
-                cfg.update(clean_config(json.loads(CONFIG_FILE.read_text(encoding="utf-8"))))
-            except Exception:
-                pass
+        self._profile_error = False
+        try:
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict) or not isinstance(raw.get("dota_path", ""), str):
+                raise ValueError("Invalid settings or installation path")
+            cfg.update(clean_config(raw))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, RecursionError) as exc:
+            # Never auto-detect a different installation or restore a mod with fallback settings.
+            self._profile_error = True
+            cfg.update(auto_restore_on_exit=False, auto_reapply=False, discord_rpc=False, check_updates=False)
+            log.error("Cannot load settings, automatic game changes suspended: %s", exc)
         return cfg
 
     def _save_applied(self, ok):
@@ -80,17 +88,16 @@ class ChameleonWindow(QMainWindow):
 
     def save_config(self):
         try:
+            if getattr(self, "_profile_error", False) is True:
+                if not self.config.get("dota_path"):
+                    return False
+                # Preserve the damaged profile before an explicit folder selection starts recovery.
+                suffix = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                atomic_write(CONFIG_DIR / f"config-{suffix}.bak", CONFIG_FILE.read_bytes())
             content = json.dumps(clean_config(self.config), ensure_ascii=False, indent=2)
-            with tempfile.NamedTemporaryFile(dir=CONFIG_DIR, delete=False, suffix=".tmp") as f:
-                tmp = Path(f.name)
-                try:
-                    f.write(content.encode("utf-8"))
-                    f.close()
-                    os.replace(tmp, CONFIG_FILE)
-                finally:
-                    f.close()
-                    tmp.unlink(missing_ok=True)
-        except OSError as exc:
+            atomic_write(CONFIG_FILE, content.encode("utf-8"))
+            self._profile_error = False
+        except (OSError, TypeError, ValueError) as exc:
             log.error("Saving settings failed: %s", exc)
             self.status_signal.emit("Error: could not save settings")
             return False
@@ -107,12 +114,26 @@ class ChameleonWindow(QMainWindow):
         layout.setSpacing(0)
         self.web_view = QWebEngineView()
         self.web_view.page().setBackgroundColor(QColor("#070707"))
-        self.web_channel = QWebChannel()
+        from PySide6.QtWebEngineCore import QWebEngineSettings
+        attr = QWebEngineSettings.WebAttribute
+        for flag in (attr.LocalContentCanAccessFileUrls, attr.LocalContentCanAccessRemoteUrls,
+                     attr.JavascriptCanOpenWindows, attr.JavascriptCanAccessClipboard,
+                     attr.AllowRunningInsecureContent):
+            self.web_view.settings().setAttribute(flag, False)
+        self.web_view.setAcceptDrops(False)
+        self.web_channel = QWebChannel(self.web_view)
         self.web_channel.registerObject("chameleon", self.bridge)
         self.web_view.page().setWebChannel(self.web_channel)
         html = chromium.interface_html(font_cache=CACHE_DIR / "fonts")
         self.web_view.setHtml(html, QUrl("qrc:///"))
         layout.addWidget(self.web_view)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "web_view"):
+            # Frameless-window occlusion detection is off to prevent flicker. Explicitly
+            # pause browser frame callbacks only when Windows actually minimizes us.
+            self.web_view.page().setVisible(not self.isMinimized())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -172,6 +193,9 @@ class ChameleonWindow(QMainWindow):
         return super().nativeEvent(eventType, message)
 
     def auto_detect_paths(self):
+        if getattr(self, "_profile_error", False) is True:
+            self.db_loaded_signal.emit(False)
+            return
         steam_path = SteamDetector.detect_steam()
         if steam_path:
             self.config["steam_path"] = str(steam_path)
@@ -190,31 +214,62 @@ class ChameleonWindow(QMainWindow):
         self.db_loaded_signal.emit(False)
 
     def load_database(self):
+        if self._loading or self._closing.is_set():
+            return
+        self._loading = True
         self.bridge._db_failed = False
         self.status_signal.emit("Loading database...")
+        path = Path(self.config["dota_path"])
+        language = self.config.get("item_language") or "english"
+
+        def progress(message):
+            if self._closing.is_set():
+                raise InterruptedError("Closing during catalog load")
+            self.status_signal.emit(message)
 
         def load_thread():
-            success = False
+            result = None
             try:
-                self.database = SkinDatabase(Path(self.config["dota_path"]))
-                self.database.item_language = self.config.get("item_language", "english") or "english"
-                success = self.database.initialize(progress_callback=lambda msg: self.status_signal.emit(msg))
-                if success:
-                    self.applier = SkinApplier(Path(self.config["dota_path"]), self.database, self.config)
-                    self.bridge.set_database(self.database)
-                    self.bridge.set_applier(self.applier)
-                    self.bridge.config = self.config
-                    self.bridge.mark_db_ready()
-            except Exception as e:
-                success = False
-                log.error(f"Database load error: {e}")
-                self.status_signal.emit(f"Error: {e}")
+                database = SkinDatabase(path)
+                database.item_language = language
+                if database.initialize(progress_callback=progress):
+                    result = database
+            except Exception as exc:
+                if not self._closing.is_set():
+                    log.exception("Database load error")
+                    self.status_signal.emit(f"Error: {exc}")
             finally:
-                self.db_loaded_signal.emit(success)
+                self.database_ready.emit(result)
 
-        threading.Thread(target=load_thread, daemon=True).start()
+        threading.Thread(target=load_thread, name="catalog", daemon=True).start()
+
+    @Slot(object)
+    def _publish_database(self, database):
+        self._loading = False
+        if self._closing.is_set():
+            # The first close hid the window while the loader unwound. Qt only emits
+            # lastWindowClosed for visible windows, so complete the deferred exit here.
+            if self.close() and QApplication.quitOnLastWindowClosed():
+                QApplication.quit()
+            return
+        if database is not None:
+            try:
+                self.applier = SkinApplier(database.dota_path, database, self.config)
+                self.database = database
+                self.bridge.set_database(database)
+                self.bridge.set_applier(self.applier)
+                self.bridge.mark_db_ready()
+            except Exception:
+                log.exception("Cannot initialize the mod builder")
+                self.applier = self.database = None
+        self.db_loaded_signal.emit(self.database is not None)
 
     def closeEvent(self, event):
+        if self._loading:
+            self._closing.set()
+            event.ignore()
+            self.hide()
+            return
         if self.bridge.busy:
             event.ignore()
             self.status_signal.emit("Error: wait for the build to finish before closing")
@@ -230,6 +285,7 @@ class ChameleonWindow(QMainWindow):
                 self.show()
                 event.ignore()
                 return
+        self.bridge.stop_workers()
         IconManager.stop_worker()
         self.bridge.rpc.stop()
         self.save_config()
