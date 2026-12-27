@@ -51,8 +51,14 @@ assets += [(str(f), ".") for f in (root / "version", root / "changer.ico", notic
 a = Analysis([str(root / "run.py")], pathex=[str(root)], binaries=[], datas=assets,
              hookspath=[str(root / "build_hooks")], hiddenimports=[], excludes=["mypy", "ruff", "vpk", "pytest", "tkinter", "unittest.mock", "IPython"],
              noarchive=False)
+# Only Pillow's core BCN decoder is used. Menus and web icons go through Qt.
+# Qt6Pdf is pulled in solely by the PDF image plugin, never used by our image filters.
 def runtime_file(entry):
     path = entry[0].lower().replace(chr(92), "/")
+    if path.startswith(("pil/_avif.", "pil/_webp.", "pil/_imagingtk.", "pil/_imagingcms.")):
+        return False
+    if path in ("pyside6/qt6pdf.dll", "pyside6/plugins/imageformats/qpdf.dll"):
+        return False
     return not ("/qmltooling/" in path or "/qml/" in path or "_multiarray_tests." in path
                 or path.endswith((".debug.pak", ".debug.bin", ".pdb", "qtwebengine_devtools_resources.pak")))
 
