@@ -73,58 +73,11 @@ class ResourceResolver:
 
     def __init__(self, vpk_readers: List['VPKReader']):
         self.vpk_readers = vpk_readers
-        self._resolved_cache: Dict[str, Dict[str, bytes]] = {}
-        self._flat_index: Dict[str, str] = {}
-        self._all_files_set: Set[str] = set()
-        self._suffix_hits: Dict[str, List[str]] = {}    # cached suffix scans (see _by_suffix)
-        self._build_flat_index()
+        self._suffix_hits: Dict[str, List[str]] = {}
 
-    def _build_flat_index(self):
-        """
-        Build only deterministic aliases.
-
-        The previous implementation flattened every path by deleting all '/'
-        characters. That creates collisions such as:
-            models/foo/bar.vmdl_c
-            models/foob/ar.vmdl_c
-
-        More importantly, a flat basename lookup is unsafe for cosmetics:
-        different heroes/sets frequently have the same resource basename.
-
-        We keep exact paths as the primary index and only create conservative
-        aliases for Resource-prefixed paths.
-        """
-        exact: Dict[str, str] = {}
-        aliases: Dict[str, Set[str]] = {}
-        all_files: Set[str] = set()
-
-        for reader in self.vpk_readers:
-            for raw_path in reader.files:
-                fp = raw_path.replace("\\", "/").strip("/").lower()
-                if not fp:
-                    continue
-
-                all_files.add(fp)
-                exact.setdefault(fp, fp)
-
-                # Resource roots can appear as "resource/..." in one archive
-                # and without the prefix in another.
-                if fp.startswith("resource/"):
-                    stripped = fp[len("resource/"):]
-                    aliases.setdefault(stripped, set()).add(fp)
-
-        self._flat_index = exact
-        self._alias_index = aliases
-        self._all_files_set = all_files
-
-        log.info(
-            "ResourceResolver: exact index (%d files, %d resource aliases)",
-            len(exact),
-            len(aliases),
-        )
-
-    def _get_flat_index(self) -> Dict[str, str]:
-        return self._flat_index
+    def _contains(self, path: str) -> bool:
+        # VPKReader already normalizes every key. Reuse its directory for exact lookups.
+        return any(path in reader.files for reader in self.vpk_readers)
 
     def _by_suffix(self, suffix: str) -> List[str]:
         """Every known file that ends with `suffix` (usually "/name.ext"), cached.
@@ -132,7 +85,8 @@ class ResourceResolver:
         unresolved reference - the same missing name would hit that full scan again and again."""
         hits = self._suffix_hits.get(suffix)
         if hits is None:
-            hits = [fp for fp in self._all_files_set if fp.endswith(suffix)]
+            hits = list(dict.fromkeys(fp for reader in self.vpk_readers
+                                      for fp in reader.files if fp.endswith(suffix)))
             if len(self._suffix_hits) > 65536:        # a soft cap: pathological inputs must not grow it forever
                 self._suffix_hits.clear()
             self._suffix_hits[suffix] = hits
@@ -162,21 +116,6 @@ class ResourceResolver:
         return True
 
     def resolve_item_resources(self, item: SkinItem, progress_cb=None, style_id: Optional[int] = None) -> Dict[str, bytes]:
-        # Item name is not always globally unique in reconstructed item data.
-        # Prefer the stable def_index/internal_name when available.
-        identity = (
-            getattr(item, "def_index", "")
-            or getattr(item, "internal_name", "")
-            or getattr(item, "name", "")
-        )
-        cache_key = (
-            f"{identity}::style{style_id}"
-            if style_id is not None
-            else str(identity)
-        )
-        if cache_key in self._resolved_cache:
-            return self._resolved_cache[cache_key]
-
         resources: Dict[str, bytes] = {}
         processed: Set[str] = set()
         all_paths: Set[str] = set()
@@ -385,7 +324,6 @@ class ResourceResolver:
             if clean: 
                 self._extract_recursive(clean, resources, processed, 0, 30)
 
-        self._resolved_cache[cache_key] = resources
         if progress_cb:
             if resources: progress_cb(f"  Found {len(resources)} files for {item.name}")
             else: progress_cb(f"  No resources found for {item.name}")
@@ -577,18 +515,18 @@ class ResourceResolver:
             return None
 
         # Exact path across all VPKs.
-        if path_lower in self._all_files_set:
+        if self._contains(path_lower):
             return path_lower
 
         # resource/<path> and <path> are common representations of the same
         # logical asset.
         if path_lower.startswith("resource/"):
             stripped = path_lower[len("resource/"):]
-            if stripped in self._all_files_set:
+            if self._contains(stripped):
                 return stripped
         else:
             resource_path = "resource/" + path_lower
-            if resource_path in self._all_files_set:
+            if self._contains(resource_path):
                 return resource_path
 
         # Panorama assets are often referenced with or without this prefix.
@@ -603,7 +541,7 @@ class ResourceResolver:
             )
 
         for candidate in panorama_candidates:
-            if candidate in self._all_files_set:
+            if self._contains(candidate):
                 return candidate
 
         # A suffix match is safe only when it is unique.
@@ -618,7 +556,7 @@ class ResourceResolver:
         # Extension aliases such as foo.vmdl -> foo.vmdl_c are deterministic.
         if not path_lower.endswith("_c"):
             compiled = path_lower + "_c"
-            if compiled in self._all_files_set:
+            if self._contains(compiled):
                 return compiled
 
         return None
@@ -729,11 +667,10 @@ class ResourceResolver:
             return None
 
         flat = slashless_path.lower().replace("/", "")
-        flat_index = self._get_flat_index()
-        if flat in flat_index:
-            return flat_index[flat]
-        if flat.startswith("resource") and flat[len("resource"):] in flat_index:
-            return flat_index[flat[len("resource"):]]
+        if self._contains(flat):
+            return flat
+        if flat.startswith("resource") and self._contains(flat[len("resource"):]):
+            return flat[len("resource"):]
 
         remaining = slashless_path
         for prefix_slashed in ['resource/particles/', 'resource/materials/', 'resource/models/',
