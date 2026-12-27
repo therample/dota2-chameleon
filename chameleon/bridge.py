@@ -59,6 +59,7 @@ class ChameleonBridge(QObject):
     kineticsReady = Signal(str, str)
     progressChanged = Signal(int, str, str)
     launchResult = Signal(bool)
+    _repairSaved = Signal()
     _kineticsComputed = Signal(str, str)        # internal: worker thread -> GUI thread
 
     def __init__(self, parent=None):
@@ -70,13 +71,16 @@ class ChameleonBridge(QObject):
         self.preset_manager = PresetManager()
         self.config = DEFAULT_CONFIG.copy()
         self.busy = False
+        self._auto_applying = False
         self._db_ready = False
         self._db_failed = False
         # one model read at a time, only for heroes the user actually opened, on a worker
         # thread - never on the window thread (see get_hero_catalog)
         self._kinetics_queue = queue.Queue()
         self._kinetics_attempted: set = set()
-        self._kinetics_thread_on = False
+        self._kinetics_thread: Optional[threading.Thread] = None
+        self._stopping = threading.Event()
+        self._repairSaved.connect(self.save_config)
         self._kineticsComputed.connect(self._on_kinetics_computed)
         self._voice_previews = {}
         self._category_cache = {}
@@ -98,21 +102,32 @@ class ChameleonBridge(QObject):
         if hero_name in self._kinetics_attempted:
             return                  # tried this session already: a miss stays lazy, no read loop
         self._kinetics_attempted.add(hero_name)
-        if not self._kinetics_thread_on:
-            self._kinetics_thread_on = True
-            threading.Thread(target=self._kinetic_worker_loop, daemon=True).start()
+        if self._kinetics_thread is None:
+            self._kinetics_thread = threading.Thread(target=self._kinetic_worker_loop, daemon=True, name="kinetics")
+            self._kinetics_thread.start()
         self._kinetics_queue.put(hero_name)
 
+    def stop_workers(self):
+        self._stopping.set()
+        if self._kinetics_thread:
+            self._kinetics_queue.put(None)
+            self._kinetics_thread.join(timeout=1)
+        if getattr(self, "_icons_connected", False):
+            IconManager._hub().icon_ready.disconnect(self.iconReady)
+            self._icons_connected = False
+
     def _kinetic_worker_loop(self):
-        while True:
+        while not self._stopping.is_set():
             hero = self._kinetics_queue.get()
+            if hero is None or self._stopping.is_set():
+                return
             db = self.database
             if not db:
                 continue
             try:
                 db._hero_model_modifiers(hero)     # the heavy read: worker thread, not the window
                 kins = db.hero_kinetics(hero)       # now served from the memory cache
-                if kins:
+                if kins and not self._stopping.is_set() and self.database is db:
                     self._kineticsComputed.emit(hero, json.dumps(kins))
             except Exception as ex:
                 log.warning("kinetic worker: %s: %s", hero, ex)
@@ -173,18 +188,17 @@ class ChameleonBridge(QObject):
                     and self.applier.active_overrides):
                 self.statusChanged.emit("Dota 2 was updated - re-applying your picks against the "
                                         "new game files...")
-                self.busy = True
+                self.busy = self._auto_applying = True
                 def reapply():
                     try:
                         if not self.applier.commit():
                             raise RuntimeError("Build failed")
-                        if self.window:
-                            self.window.save_config()
+                        self._repairSaved.emit()
                     except Exception as ex:
                         log.error("auto re-apply failed: %s", ex)
                         self.statusChanged.emit("Auto re-apply failed - open the app and press Apply")
                     finally:
-                        self.busy = False
+                        self.busy = self._auto_applying = False
                 threading.Thread(target=reapply, daemon=True).start()
         except Exception as ex:
             log.warning("startup repair: %s", ex)
@@ -337,7 +351,7 @@ class ChameleonBridge(QObject):
     @Slot(str, result=bool)
     def load_preset(self, name):
         preset = self.preset_manager.load_preset(name)
-        if not preset or not self.applier:
+        if self.busy or not preset or not self.applier:
             return False
         bg = preset.get("background")
         try:
@@ -366,11 +380,13 @@ class ChameleonBridge(QObject):
 
     @Slot(str)
     def set_background(self, path):
-        if self.applier:
+        if self.applier and not self.busy:
             self.applier.set_background(path)
 
     @Slot(int, int)
     def set_background_look(self, blur, dim):
+        if self.busy:
+            return
         self.config["bg_blur"] = max(0, min(30, int(blur)))
         self.config["bg_dim"] = max(0, min(90, int(dim)))
         if self.window:
@@ -405,11 +421,21 @@ class ChameleonBridge(QObject):
 
     @Slot()
     def check_update(self):
-        if not self.config.get("check_updates", True):
+        if not self.config.get("check_updates", True) or getattr(self, "_checking", False):
             return
         import threading
         from .updater import check
-        threading.Thread(target=lambda: self.updateChecked.emit(json.dumps(check())), daemon=True).start()
+        self._checking = True
+
+        def check_version():
+            try:
+                result = check()
+                if not self._stopping.is_set():
+                    self.updateChecked.emit(json.dumps(result))
+            finally:
+                self._checking = False
+
+        threading.Thread(target=check_version, daemon=True, name="check-update").start()
 
 
     @Slot(result=bool)
@@ -438,7 +464,8 @@ class ChameleonBridge(QObject):
 
     @Slot(str)
     def open_url(self, url):
-        if str(url).startswith("https://"):
+        from .updater import RELEASES_URL
+        if url in (RELEASES_URL, "https://github.com/therample/dota2-chameleon", "https://t.me/chameleontool"):
             QDesktopServices.openUrl(QUrl(url))
 
     @Slot(str, result=str)
@@ -555,7 +582,7 @@ class ChameleonBridge(QObject):
 
     @Slot(str, int, result=bool)
     def apply_style(self, item_name, style_id):
-        if not self.applier:
+        if self.busy or not self.applier:
             return False
         ok = self.applier.apply_style(item_name, style_id)
         if ok:
@@ -564,7 +591,7 @@ class ChameleonBridge(QObject):
 
     @Slot()
     def clear_all_overrides(self):
-        if not self.applier:
+        if self.busy or not self.applier:
             return
         self.applier.active_overrides.clear()
         self.applier.active_styles.clear()
@@ -577,7 +604,7 @@ class ChameleonBridge(QObject):
 
     @Slot(str, result=bool)
     def clear_style(self, item_name):
-        if not self.applier:
+        if self.busy or not self.applier:
             return False
         return self.applier.clear_style(item_name)
 
@@ -590,7 +617,7 @@ class ChameleonBridge(QObject):
 
     @Slot(str)
     def remove_override(self, key):
-        if not self.applier:
+        if self.busy or not self.applier:
             return
         if key in self.applier.active_overrides:
             del self.applier.active_overrides[key]
@@ -601,7 +628,7 @@ class ChameleonBridge(QObject):
     @Slot(str, bool)
     def set_override_enabled(self, key, on):
         """Switch ONE selected item off / on without removing it (it is left out of the next build)."""
-        if self.applier and key in self.applier.active_overrides:
+        if not self.busy and self.applier and key in self.applier.active_overrides:
             name = self.applier.active_overrides[key]
             if on and not unavailable_pick(self.applier.database, key, name):
                 self.applier.disabled.discard(key)
@@ -610,7 +637,7 @@ class ChameleonBridge(QObject):
 
     @Slot(str)
     def set_river_color(self, color_name):
-        if not self.applier:
+        if self.busy or not self.applier:
             return
         self.applier.set_river_color("" if color_name == "default" else color_name)
         self.statusChanged.emit(f"River color: {color_name}")
@@ -818,7 +845,7 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def get_config(self):
-        return json.dumps(self.config)
+        return json.dumps({k: v for k, v in self.config.items() if k not in RUNTIME_KEYS and k != "favorites"})
 
     @Slot(result=str)
     def get_status(self):
@@ -827,6 +854,7 @@ class ChameleonBridge(QObject):
             return json.dumps({"status": "error" if self._db_failed else "loading",
                                "language": self.config.get("language", "en"),
                                "items": 0, "heroes": 0, "vpk": False,
+                               "profile_error": getattr(self.window, "_profile_error", False) is True,
                                "dota_path": self.config.get("dota_path", ""), "version": APP_VERSION})
         # the answer is memoized for two seconds. This is called on every refresh (every
         # pick) and by the loading poll; each call read gameinfo_branchspecific.gi, stat()ed the
@@ -913,7 +941,7 @@ class ChameleonBridge(QObject):
     @Slot(str, str, result=bool)
     def set_gem_color(self, hero, color):
         """The user's own prismatic colour ('r,g,b' 0-255) for a hero's arcana, chosen in the palette."""
-        if not self.applier:
+        if self.busy or not self.applier:
             return False
         ok = False
         try:
@@ -925,13 +953,13 @@ class ChameleonBridge(QObject):
 
     @Slot(str, result=bool)
     def clear_gem_color(self, hero):
-        if not self.applier:
+        if self.busy or not self.applier:
             return False
         return self.applier.clear_gem_color(hero)
 
     @Slot(str, str, str, str)
     def apply_skin(self, category, hero, item_name, slot):
-        if not self.applier:
+        if self.busy or not self.applier:
             return
         ok = True
         if category in ("hero", "heroes"):
@@ -948,7 +976,12 @@ class ChameleonBridge(QObject):
 
     @Slot()
     def apply_all(self):
-        if not self.applier or self.busy or self.path_pending():
+        if self.busy:
+            self.statusChanged.emit("Error: wait for the current build")
+            if self._auto_applying:
+                self.applyResult.emit(False)
+            return
+        if not self.applier or self.path_pending():
             self.statusChanged.emit("Error: build busy or folder change pending restart")
             self.applyResult.emit(False)
             return
@@ -965,12 +998,14 @@ class ChameleonBridge(QObject):
                         pass
                 else:
                     self.statusChanged.emit(msg)
-                time.sleep(0.003)                     # hand the CPU to the window thread after every message
             import sys
             old_switch = sys.getswitchinterval()
             sys.setswitchinterval(0.0005)             # the build is pure Python: let the window thread run often, or the progress card freezes
             try:
                 success = self.applier.commit(progress_callback=cb)
+            except Exception:
+                log.exception("Unexpected build failure")
+                success = False
             finally:
                 sys.setswitchinterval(old_switch)
                 self.busy = False
@@ -1004,7 +1039,7 @@ class ChameleonBridge(QObject):
 
     @Slot()
     def launch_dota(self):
-        if not self.applier:
+        if self.busy or not self.applier:
             return
         params = self.launch_params()
         success = self.applier.launch_dota(params)
@@ -1025,8 +1060,13 @@ class ChameleonBridge(QObject):
         if self.busy:
             self.statusChanged.emit("Error: wait for the current build")
             return
-        c, s = CleanupManager.clear_cache()
-        self.statusChanged.emit(f"Cleared {c} cache files")
+        try:
+            count, _ = CleanupManager.clear_cache()
+        except OSError as exc:
+            log.warning("Cannot clear cache: %s", exc)
+            self.statusChanged.emit("Error: cannot clear cache")
+            return
+        self.statusChanged.emit(f"Cleared {count} cache files")
 
     @Slot(str, str)
     def set_option(self, key, value):
@@ -1066,7 +1106,7 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def browse_dota_path(self):
-        if not self.window:
+        if not self.window or getattr(self.window, "_loading", False) is True:
             return ""
         p = QFileDialog.getExistingDirectory(self.window, "Select Dota 2 Directory")
         if not p:
@@ -1077,8 +1117,10 @@ class ChameleonBridge(QObject):
         if self.busy or (self.applier and self.applier.is_active()):
             self.statusChanged.emit("Error: restore the current mod before changing folders")
             return ""
+        previous = self.config.get("dota_path", "")
         self.config["dota_path"] = p
         if self.window.save_config() is False:
+            self.config["dota_path"] = previous
             return ""
         if not self.window.database:
             try:
@@ -1090,16 +1132,24 @@ class ChameleonBridge(QObject):
                 self.dbLoaded.emit(False)
         return p
 
-    @Slot()
+    @Slot(result=bool)
     def rebuild_database(self):
-        if DATA_FILE.exists():
-            DATA_FILE.unlink()
+        if self.busy:
+            self.statusChanged.emit("Error: wait for the current build")
+            return False
+        try:
+            DATA_FILE.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Cannot delete catalog: %s", exc)
+            self.statusChanged.emit("Error: cannot clear cache")
+            return False
         self.statusChanged.emit("Database cache deleted. Restart to rebuild.")
+        return True
 
     @Slot()
     def save_config(self):
-        if self.window:
-            self.window.save_config()
+        if self.window and self.window.save_config() is False:
+            return
         self.statusChanged.emit("Settings saved")
 
     @Slot()
@@ -1164,7 +1214,7 @@ class ChameleonBridge(QObject):
             "name": item.name,
             "display_name": getattr(self.database, "teleport_labels", {}).get(item.name, display_name),
             "localized_name": item.localized_name if item.localized_name != item.name else "",
-            "item_id": item.item_id, "icon_path": self._icon_path(item), "rarity": _clean(item.rarity),
+            "item_id": item.item_id, "icon_path": "" if compact else self._icon_path(item), "rarity": _clean(item.rarity),
             "item_slot": item.item_slot, "used_by_hero": item.used_by_hero,
             "styles": [{"id": s.style_id, "name": s.name} for s in item.styles],
         }
@@ -1174,7 +1224,9 @@ class ChameleonBridge(QObject):
         # A loading screen carries no hero abilities or socket data. Avoid
         # repeating unused metadata for every item sent through WebChannel.
         if compact and not (item.is_arcana or item.is_persona or item.is_gem or item.is_immortal or item.is_bugged):
-            return card
+            # get_item_icon resolves the current profile's art by name, on first visibility.
+            # Do not compute or transmit paths and empty hero metadata for thousands of screens.
+            return {k: v for k, v in card.items() if v or k in ("item_id", "name", "display_name")}
         meta = []
         if item.rarity:
             meta.append(item.rarity.title())
