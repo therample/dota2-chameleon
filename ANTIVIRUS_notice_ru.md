@@ -1,11 +1,11 @@
 # Проверка файла для Windows
 
-Chameleon 16.2.0 — однофайловая сборка PyInstaller без цифровой подписи. При запуске приложение распаковывает компоненты во временную папку. При применении мода оно записывает файлы в папку Dota 2.
+Chameleon 16.2.1 — однофайловая сборка PyInstaller без цифровой подписи. При запуске приложение распаковывает компоненты во временную папку. При применении мода оно записывает файлы в папку Dota 2.
 
 Скачайте оба файла из одного [релиза проекта](https://github.com/therample/dota2-chameleon/releases). В папке загрузки откройте PowerShell и выполните команду
 
 ```powershell
-$file = 'Chameleon-16.2.0-win-x64.exe'
+$file = 'Chameleon-16.2.1-win-x64.exe'
 $expected = (Get-Content -LiteralPath "$file.sha256" -Raw).Split(' ')[0]
 (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $expected
 ```
