@@ -25,9 +25,10 @@ import re
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from .common import APP_VERSION
+from .atomic import atomic_write
 
 MARKET_RENDER = "https://steamcommunity.com/market/search/render/?query={name}&appid=570&norender=1&count=10"
 CLEAN_SIZE = "256x256"            # no "f": the picture keeps its transparency
@@ -113,6 +114,20 @@ def search_icon_url(html: str, name: str) -> Optional[str]:
     return econ_picture_url(best) if best else None
 
 
+def trusted_icon_url(url: object) -> bool:
+    if not isinstance(url, str) or len(url) > 4096 or "\\" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        return (parts.scheme == "https" and parts.port in (None, 443) and parts.username is None
+                and any(host == domain or host.endswith("." + domain)
+                        for domain in ("steamstatic.com", "steamcommunity.com", "steamusercontent.com",
+                                       "liquipedia.net", "liquipedia.com")))
+    except ValueError:
+        return False
+
+
 def liq_image_url(answer: dict, name: str = "") -> Optional[str]:
     """The picture out of a Liquipedia allimages answer: the file whose name is the item's
     (spacing and punctuation aside - "Cosmetic_icon_Fractal_Horns_of_Inner_Abysm.png"), else
@@ -123,7 +138,11 @@ def liq_image_url(answer: dict, name: str = "") -> Optional[str]:
         return None
     want = re.sub(r"[^a-z0-9]+", "", (name or "").lower())
     first = None
+    if not isinstance(images, list):
+        return None
     for img in images:
+        if not isinstance(img, dict):
+            continue
         url = str(img.get("url", "") or "")
         title = str(img.get("title", "") or "")
         if not url.startswith("http"):
@@ -160,21 +179,24 @@ class WebCache:
     def __init__(self, cache_file: Path):
         self.cache_file = Path(cache_file)
         try:
-            self.urls = json.loads(self.cache_file.read_text(encoding="utf-8"))
+            data = json.loads(self.cache_file.read_text(encoding="utf-8"))
+            self.urls = data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             self.urls = {}
 
     def _save(self):
         try:
             self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_file.write_text(json.dumps(self.urls), encoding="utf-8")
+            atomic_write(self.cache_file, json.dumps(self.urls).encode("utf-8"))
         except OSError:
             pass
 
     def miss_fresh(self, name: str) -> bool:
         """A miss that has not expired yet: do not ask again."""
         key = "miss::" + (name or "").strip()
-        return bool(self.urls.get(key) and time.time() - self.urls.get(key + "::at", 0) < MISS_TTL)
+        stamp = self.urls.get(key + "::at")
+        return bool(self.urls.get(key) and isinstance(stamp, (float, int))
+                    and 0 <= time.time() - stamp < MISS_TTL)
 
     def remember_miss(self, name: str):
         key = "miss::" + (name or "").strip()
@@ -186,10 +208,12 @@ class WebCache:
     def remember_url(self, name: str, url: str):
         self.urls["url::" + (name or "").strip()] = url
         self.urls.pop("miss::" + (name or "").strip(), None)
+        self.urls.pop("miss::" + (name or "").strip() + "::at", None)
         self._save()
 
     def known_url(self, name: str) -> Optional[str]:
-        return self.urls.get("url::" + (name or "").strip()) or None
+        url = self.urls.get("url::" + (name or "").strip())
+        return url if trusted_icon_url(url) else None
 
     def forget_misses(self) -> int:
         """Drop every remembered miss (a fresh start after the sources changed)."""
