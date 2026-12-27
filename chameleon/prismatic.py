@@ -1032,15 +1032,14 @@ def arcana_pictures(index, set_key: str) -> Dict[str, bytes]:
     if not spec:
         return {}
     images = spec["images"]
-    have = set(index.map)
     out: Dict[str, bytes] = {}
-    for p in list(index.map):
+    for p in (path for reader in index.readers for path in reader.files):
         if not any(p.startswith(u) for u in images["under"]):
             continue
         if images["hero"] not in p or images["mark"] not in p:
             continue
         plain = p.replace(images["mark"], "", 1)
-        if plain in have:
+        if plain not in out and index.resolve(plain) == plain:
             src = index.read(p)                    # the marked copy goes under the plain name
             if src:
                 out[plain] = src[1]
