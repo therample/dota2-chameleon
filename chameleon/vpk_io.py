@@ -1,5 +1,8 @@
 from .common import *
 import hashlib
+from array import array
+from collections.abc import Mapping
+from .atomic import atomic_output
 # ==============================================================================
 # VPK READER
 # ==============================================================================
@@ -20,6 +23,77 @@ import hashlib
 # reference implementation used by dota2-mod-manager.
 # ==============================================================================
 
+_ENTRY = struct.Struct("<IHHIIH")
+
+
+class _Directory(Mapping[str, dict]):
+    """Packed filenames and entry data, indexed in archive order by 32-bit offsets.
+
+    Hashes only choose a starting slot. Compare the entire normalized filename
+    on each probe, including its length, so collisions cannot alias resources.
+    """
+
+    def __init__(self, tree_size: int):
+        # The estimate is a hint only. Grow for archives with unusually short names.
+        self._slots = array("I", [0]) * (1 << max(3, (tree_size // 30).bit_length()))
+        self._names = bytearray()
+        self._ends = array("I", [0])
+        self._records = bytearray()
+        self._offsets = array("I")
+
+    def __len__(self):
+        return len(self._offsets)
+
+    def __iter__(self):
+        # Decode a bounded batch at once for callers that scan the entire index.
+        for start in range(0, len(self), 1024):
+            end = min(start + 1024, len(self))
+            block = self._names[self._ends[start]:self._ends[end] - 1]
+            yield from block.decode("utf-8").split("\0")
+
+    def _slot(self, key: bytes) -> int:
+        mask = len(self._slots) - 1
+        slot = hash(key) & mask
+        while index := self._slots[slot]:
+            start = self._ends[index - 1]
+            if self._ends[index] - start == len(key) + 1 and self._names.startswith(key, start):
+                break
+            slot = (slot + 1) & mask
+        return slot
+
+    def add(self, key: bytes, metadata: bytes):
+        if len(self) * 3 >= len(self._slots) * 2:
+            self._slots = array("I", [0]) * (2 * len(self._slots))
+            for i, name in enumerate(self, 1):
+                self._slots[self._slot(name.encode("utf-8"))] = i
+        slot = self._slot(key)
+        index = self._slots[slot]
+        if index:
+            self._offsets[index - 1] = len(self._records)
+        else:
+            self._names.extend(key)
+            self._names.append(0)
+            self._ends.append(len(self._names))
+            self._offsets.append(len(self._records))
+            self._slots[slot] = len(self._offsets)
+        self._records.extend(metadata)
+
+    def __contains__(self, path):
+        return isinstance(path, str) and bool(self._slots[self._slot(path.encode("utf-8"))])
+
+    def __getitem__(self, path):
+        if not isinstance(path, str):
+            raise KeyError(path)
+        index = self._slots[self._slot(path.encode("utf-8"))]
+        if not index:
+            raise KeyError(path)
+        pos = self._offsets[index - 1]
+        crc, size, archive, offset, length, _ = _ENTRY.unpack_from(self._records, pos)
+        pos += _ENTRY.size
+        return {"crc": crc, "archive_index": archive, "offset": offset, "length": length,
+                "preload": bytes(self._records[pos:pos + size])}
+
+
 class VPKReader:
     VPK_SIGNATURE = 0x55AA1234
     VPK_VERSION = 2
@@ -27,7 +101,7 @@ class VPKReader:
 
     def __init__(self, vpk_path: Path):
         self.path = Path(vpk_path)
-        self.files: Dict[str, dict] = {}
+        self.files: Mapping[str, dict] = {}
         self.version = 0
         self.tree_size = 0
         self.header_size = 12
@@ -101,7 +175,7 @@ class VPKReader:
             if len(tree) != self.tree_size:
                 raise ValueError(f"Truncated VPK tree in {self.path}")
 
-            files = {}  # Only publish a complete directory.
+            files = _Directory(len(tree))  # Only publish a complete directory.
             n = self.tree_size
             pos = 0
 
@@ -123,6 +197,8 @@ class VPKReader:
                     if not directory:
                         break                            # end of directories for this extension
 
+                    prefix = b"" if directory == b" " else directory + b"/"
+                    suffix = b"" if ext == b" " else b"." + ext
                     while True:
                         z = tree.find(b"\x00", pos)
                         if z < 0:
@@ -132,62 +208,22 @@ class VPKReader:
                         if not filename:
                             break                        # end of filenames for this directory
 
-                        # Full VPK entry record = 18 bytes.
-                        entry_data = tree[pos:pos + 18]
-                        if len(entry_data) != 18:
-                            raise ValueError(
-                                f"Truncated VPK entry in {self.path}"
-                            )
-                        pos += 18
+                        record = pos
+                        if pos + _ENTRY.size > n:
+                            raise ValueError(f"Truncated VPK entry in {self.path}")
+                        _, preload_size, archive_index, offset, length, terminator = _ENTRY.unpack_from(tree, pos)
+                        pos += _ENTRY.size + preload_size
+                        if terminator != 0xFFFF or pos > n:
+                            raise ValueError(f"Invalid VPK entry or preload in {self.path}")
 
-                        (
-                            crc,
-                            preload_size,
-                            archive_index,
-                            offset,
-                            length,
-                            terminator,
-                        ) = struct.unpack("<IHHIIH", entry_data)
-
-                        if terminator != 0xFFFF:
-                            raise ValueError(
-                                f"Invalid VPK entry terminator "
-                                f"{terminator:#06x} in {self.path}"
-                            )
-
-                        preload = tree[pos:pos + preload_size]
-                        if len(preload) != preload_size:
-                            raise ValueError(
-                                f"Truncated VPK preload in {self.path}"
-                            )
-                        pos += preload_size
-
-                        # Valve uses a single space to represent an empty
-                        # extension/folder in a VPK tree.
-                        dir_part = b"" if directory == b" " else directory
-                        ext_part = b"" if ext == b" " else ext
-
-                        if dir_part:
-                            full_path = dir_part + b"/" + filename
+                        path = prefix + filename + suffix
+                        if not path.isascii() or b"\\" in path or b"//" in path:
+                            path = self._normalize_path(path.decode("utf-8", "replace")).encode("utf-8")
                         else:
-                            full_path = filename
-
-                        if ext_part:
-                            full_path = full_path + b"." + ext_part
-
-                        full_path = self._normalize_path(
-                            full_path.decode("utf-8", errors="replace")
-                        )
-
+                            path = path.strip(b"/").lower()
                         if archive_index == self.INLINE_ARCHIVE and length and offset + length > self.file_data_size:
-                            raise ValueError(f"VPK entry outside data section: {full_path}")
-                        files[full_path] = {
-                            "crc": crc,
-                            "archive_index": archive_index,
-                            "offset": offset,
-                            "length": length,
-                            "preload": preload,
-                        }
+                            raise ValueError(f"VPK entry outside data section: {path!r}")
+                        files.add(path, tree[record:pos])
 
             if tree[pos:].strip(b"\0"):
                 raise ValueError("Unexpected data after VPK directory")
@@ -223,53 +259,61 @@ class VPKReader:
 
         return None
 
-    def _read_entry_data(self, entry: dict) -> Optional[bytes]:
+    def _read_entry_data(self, entry: dict, output=None) -> Optional[bytes]:
+        """Validate the same bounds and CRC for both streaming and in-memory reads."""
         try:
             preload = entry.get("preload", b"")
             archive_index = entry["archive_index"]
             offset = entry["offset"]
             length = entry["length"]
-
-            if not length:
-                return preload if zlib.crc32(preload) == entry["crc"] else None
-            source: Optional[Path]
-            if archive_index == self.INLINE_ARCHIVE:
-                source = self.path
-                base = self.data_section_offset
-            else:
-                source = self._resolve_archive(archive_index)
-                if source is None:
-                    return None
-                base = 0
-
-            with open(source, "rb") as f:
-                if base + offset + length > os.fstat(f.fileno()).st_size:
-                    return None
-                f.seek(base + offset)
-                body = f.read(length)
-
-            if len(body) != length:
-                return None
-
-            result = preload + body
-            if zlib.crc32(result) != entry["crc"]:
-                log.warning("VPK checksum mismatch in %s at offset %s", source.name, offset)
+            crc = zlib.crc32(preload)
+            if output is not None:
+                output.write(preload)
+            result = preload
+            if length:
+                source: Optional[Path]
+                if archive_index == self.INLINE_ARCHIVE:
+                    source = self.path
+                    offset += self.data_section_offset
+                else:
+                    source = self._resolve_archive(archive_index)
+                    if source is None:
+                        return None
+                with open(source, "rb") as f:
+                    if offset + length > os.fstat(f.fileno()).st_size:
+                        return None
+                    f.seek(offset)
+                    while length:
+                        chunk = f.read(min(length, 1024 * 1024) if output is not None else length)
+                        if not chunk:
+                            return None
+                        crc = zlib.crc32(chunk, crc)
+                        if output is None:
+                            result += chunk
+                        else:
+                            output.write(chunk)
+                        length -= len(chunk)
+            if crc != entry["crc"]:
+                log.warning("VPK checksum mismatch in %s at offset %s", self.path.name, offset)
                 return None
             return result
-
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError) as exc:
+            log.warning("VPK read or write failed: %s", exc)
             return None
 
     def extract_file(self, filepath: str, output: Path) -> bool:
-        filepath = self._normalize_path(filepath)
-
-        data = self.extract_to_bytes(filepath)
-        if data is None:
+        entry = self.files.get(self._normalize_path(filepath))
+        if entry is None:
             return False
-
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(data)
-        return True
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_output(output) as out:
+                if self._read_entry_data(entry, out) is None:
+                    raise ValueError("Incomplete VPK extraction")
+            return True
+        except (OSError, ValueError) as exc:
+            log.warning("Cannot extract %s: %s", filepath, exc)
+            return False
 
     def extract_to_bytes(self, filepath: str) -> Optional[bytes]:
         filepath = self._normalize_path(filepath)
@@ -382,7 +426,7 @@ class VPKBuilder:
             "path": path,
             "data": data,
             "preload": preload,
-            "crc": zlib.crc32(preload + data) & 0xFFFFFFFF,
+            "crc": zlib.crc32(data, zlib.crc32(preload)) & 0xFFFFFFFF,
         }
 
         if old is not None:
@@ -502,23 +546,19 @@ class VPKBuilder:
         # Feed the exact on-disk order into the VPK checksum. A full build can
         # be hundreds of MB, so never concatenate a second copy of its assets.
         whole = hashlib.md5()
-        tmp_path = output_path.with_suffix(output_path.suffix + ".tmp")
-        try:
-            with open(tmp_path, "wb") as f:
-                def emit(chunk):
-                    whole.update(chunk)
-                    f.write(chunk)
-                emit(header)
-                emit(tree_data)
-                for entry in sorted_entries:
-                    emit(entry["data"])
-                emit(archive_md5_section)
-                emit(tree_md5)
-                emit(archive_section_md5)
-                f.write(whole.digest())
-            os.replace(tmp_path, output_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        with atomic_output(output_path) as f:
+            def emit(chunk):
+                whole.update(chunk)
+                f.write(chunk)
+
+            emit(header)
+            emit(tree_data)
+            for entry in sorted_entries:
+                emit(entry["data"])
+            emit(archive_md5_section)
+            emit(tree_md5)
+            emit(archive_section_md5)
+            f.write(whole.digest())
 
         log.info(
             "VPK built: %s (%d files, %d bytes data)",
