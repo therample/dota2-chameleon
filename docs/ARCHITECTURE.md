@@ -38,3 +38,12 @@ Game VPKs ──► database.py ──► picks (active_overrides) ──► app
   (`as_model` from prismatic.py) under the model's own path - no items_game edit at all.
 * **vtex.py** – `.vtex_c` decoder (DXT1/DXT5/RGBA/BGRA/I8/IA88/LZ4/embedded PNG-JPEG); mips are stored
   smallest-first, so mip 0's compressed size is the LAST entry of the sizes list.
+
+
+## Resource lifetime
+
+The VPK directory stores normalized UTF-8 paths, binary entry metadata and 32-bit offsets in separate packed buffers. A hash lookup always compares the complete path, even during table growth. Only requested entries become Python dictionaries. Archive scans decode at most 1,024 paths per batch. Streaming extraction verifies the CRC before replacing the destination. The cache remains ordinary JSON. New writers separate batches with line breaks to limit temporary buffers and retain support for older profiles.
+
+The loading screen grid mounts the visible rows and a short margin. One measurement pass accounts for style buttons and density changes. The UI releases object URLs on eviction or cache reset. The Python cache bounds encoded images to 16 MiB and the browser cache bounds PNG blobs to 12 MiB. These limits exclude decoded textures and browser internals.
+
+The loader publishes the completed database on the Qt thread. Closing during loading cancels at the next stage boundary. Builds serialize writes and keep the previous archive until registration succeeds. A damaged profile suspends automatic game changes until the user chooses the installation and the original settings have been backed up.
