@@ -28,9 +28,16 @@ def local_version() -> str:
 
 def _fetch(url: str) -> str:
     import requests
-    r = requests.get(url, timeout=6, headers={"User-Agent": "Chameleon-update-check"})
-    r.raise_for_status()
-    return r.text
+    with requests.get(url, timeout=6, headers={"User-Agent": "Chameleon-update-check"},
+                      stream=True, allow_redirects=False) as response:
+        if response.status_code != 200:
+            return ""
+        data = bytearray()
+        for chunk in response.iter_content(128):
+            data.extend(chunk)
+            if len(data) >= 128:
+                return ""
+        return data.decode("ascii")
 
 
 def check(fetch: Optional[Callable[[str], str]] = None, current: Optional[str] = None) -> dict:
