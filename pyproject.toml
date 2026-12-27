@@ -1,6 +1,6 @@
 [project]
 name = "chameleon-dota2"
-version = "16.2.0"
+version = "16.2.1"
 description = "Local Dota 2 cosmetic mod builder for Windows"
 readme = "README.md"
 requires-python = ">=3.10"
