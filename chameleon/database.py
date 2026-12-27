@@ -1,4 +1,5 @@
 from .common import *
+from .atomic import atomic_output
 from .itemdef import resolve_prefabs, flatten_style, style_ids, style_blocks, modifiers_by_type, fallback_slot
 from .itemdef import looks_like_loadout_slot, is_modifier_key, is_persona_part_slot
 from .kv import kv_base
@@ -13,6 +14,127 @@ from .catalog import enabled_heroes, hidden_reason, loading_screen_key, loading_
 # ==============================================================================
 # SKIN DATABASE
 # ==============================================================================
+
+# Keep one valid JSON document for old clients. Line breaks bound the lifetime
+# of the Unicode buffers used by the C encoder and decoder.
+_ITEMS_START = b',"items":{\n'
+
+
+def _cached_item(name: str, item_data: dict, strings: dict[str, str]) -> SkinItem:
+    if not isinstance(item_data, dict):
+        raise ValueError(f"Invalid cached item: {name}")
+    used_by_all = item_data.get("used_by_heroes", [])
+    if isinstance(used_by_all, str):  # legacy single-owner records
+        used_by_all = [used_by_all] if used_by_all else []
+    if (not isinstance(item_data.get("raw_item_data"), dict)
+            or not isinstance(item_data.get("prefab"), str)
+            or not isinstance(item_data.get("model_player"), str)
+            or not isinstance(item_data.get("rarity", ""), str)
+            or not isinstance(item_data.get("icons", {}), dict)
+            or not isinstance(used_by_all, list)
+            or any(not isinstance(hero, str) for hero in used_by_all)):
+        raise ValueError(f"Invalid cached item: {name}")
+    styles = []
+    for sd in item_data.get("styles", []):
+        styles.append(StyleDefinition(
+            style_id=sd.get("style_id", 0), name=sd.get("name", ""),
+            model_player=sd.get("model_player", ""), asset=sd.get("asset", ""),
+            particles=sd.get("particles", []), models=sd.get("models", []),
+            materials=sd.get("materials", []), textures=sd.get("textures", []),
+            icons=sd.get("icons", []),
+            raw_data=sd.get("raw_data", {}),
+        ))
+    ability_overrides: list[AbilityOverride] = []
+    for ao in item_data.get("ability_overrides", []):
+        ability_overrides.append(AbilityOverride(
+            ability_id=ao.get("ability_id", ""), icon=ao.get("icon", ""),
+            particles=ao.get("particles", []), projectiles=ao.get("projectiles", []),
+            sounds=ao.get("sounds", []), cast_effect=ao.get("cast_effect", ""),
+            hit_effect=ao.get("hit_effect", ""), modifier_effect=ao.get("modifier_effect", ""),
+            raw_data=ao.get("raw_data", {}),
+        ))
+    for field in ("item_type", "item_slot", "prefab", "rarity", "quality", "category", "class_name"):
+        value = item_data.get(field)
+        if isinstance(value, str) and value:
+            item_data[field] = strings.setdefault(value, value)
+    used_by_all = [strings.setdefault(hero, hero) for hero in used_by_all]
+    used_by_hero = used_by_all[0] if used_by_all else ""
+    return SkinItem(
+        item_id=item_data.get("id", 0), name=name,
+        prefab=item_data.get("prefab", ""), rarity=item_data.get("rarity", ""),
+        used_by_hero=used_by_hero, used_by_heroes_all=used_by_all, visual_assets=item_data.get("visual_assets", []),
+        is_arcana=item_data.get("is_arcana", False), is_persona=item_data.get("is_persona", False),
+        is_immortal=item_data.get("is_immortal", False), is_bugged=item_data.get("is_bugged", False),
+        icon_path=item_data.get("icon_path", ""), particle_effect=item_data.get("particle_effect", ""),
+        item_slot=canonical_slot(item_data.get("item_slot")), item_type=item_data.get("item_type", ""),
+        quality=item_data.get("quality", ""), category=item_data.get("category", ""),
+        slots=item_data.get("slots", []),
+        model_paths=item_data.get("model_paths", []),
+        material_paths=item_data.get("material_paths", []),
+        particle_paths=item_data.get("particle_paths", []),
+        animation_paths=item_data.get("animation_paths", []),
+        texture_paths=item_data.get("texture_paths", []),
+        sound_paths=item_data.get("sound_paths", []),
+        model_player=item_data.get("model_player", ""),
+        styles=styles, ability_overrides=ability_overrides,
+        icons=item_data.get("icons", {}),
+        asset_modifiers=item_data.get("asset_modifiers", []),
+        is_loading_screen=item_data.get("is_loading_screen", False),
+        is_effigy=item_data.get("is_effigy", False), is_music=item_data.get("is_music", False),
+        is_tower=item_data.get("is_tower", False), is_base=item_data.get("is_base", False),
+        is_fountain=item_data.get("is_fountain", False), is_gem=item_data.get("is_gem", False),
+        gem_type=item_data.get("gem_type", ""), gem_particle=item_data.get("gem_particle", ""),
+        gem_color=item_data.get("gem_color", ""), socketable_slots=item_data.get("socketable_slots", []),
+        terrain_type=item_data.get("terrain_type", ""),
+        terrain_resource_path=item_data.get("terrain_resource_path", ""),
+        weather_particle_path=item_data.get("weather_particle_path", ""),
+        courier_model_path=item_data.get("courier_model_path", ""),
+        is_announcer=item_data.get("is_announcer", False),
+        is_mega_kills=item_data.get("is_mega_kills", False),
+        def_index=item_data.get("def_index", ""), class_name=item_data.get("class_name", ""),
+        internal_name=item_data.get("internal_name", ""), localized_name=item_data.get("localized_name", ""),
+        raw_item_data=item_data.get("raw_item_data", {}),
+    )
+
+
+def _read_catalog(path: Path, *, decode_items: bool = False) -> dict:
+    with path.open("rb") as stream:
+        header = stream.readline()
+        if not header.endswith(_ITEMS_START):
+            del header
+            stream.seek(0)
+            return json.load(stream)
+        data = json.loads(header[:-len(_ITEMS_START)] + b"}")
+        # No need to parse tens of thousands of obsolete records on upgrade.
+        meta = data.get("meta")
+        if decode_items and isinstance(meta, dict) and (
+            meta.get("version") != APP_VERSION or meta.get("cache_format") != CACHE_FORMAT
+        ):
+            return data
+        items: dict = {}
+        strings: dict[str, str] = {}
+        for line in stream:
+            if line == b"}}":
+                data["items"] = items
+                return data
+            if items:
+                if not line.startswith(b","):
+                    raise ValueError("Missing catalog separator")
+                line = line[1:]
+            batch = json.loads(b"{" + line + b"}")
+            if decode_items:
+                # Convert each batch before reading more. Never retain a second
+                # catalog of intermediate JSON dictionaries alongside SkinItems.
+                for name, record in batch.items():
+                    items[name] = _cached_item(name, record, strings)
+            else:
+                items.update(batch)
+        raise ValueError("Truncated catalog")
+
+
+def _encode_catalog(value: dict) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
 
 class SkinDatabase:
     def __init__(self, dota_path: Path):
@@ -64,11 +186,11 @@ class SkinDatabase:
         data = None
         if DATA_FILE.exists():
             try:
-                with open(DATA_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)     # ONE parse of the cache file: the checks below and
-                if not isinstance(data, dict):   # _load_from_json used to read the same multi-MB
-                    data = None                 # JSON twice on every single start
-            except Exception:
+                data = _read_catalog(DATA_FILE, decode_items=True)
+                if not isinstance(data, dict):
+                    data = None
+            except (OSError, ValueError, RecursionError, TypeError, AttributeError) as exc:
+                log.warning("Cannot read catalog, rebuilding: %s", exc)
                 data = None
             if data is not None and not isinstance(data.get("meta"), dict):
                 data = None
@@ -102,17 +224,14 @@ class SkinDatabase:
                     data = None
                 elif data["items"]:
                     first_item = next(iter(data["items"].values()))
-                    if not isinstance(first_item, dict) or "raw_item_data" not in first_item:
+                    if not isinstance(first_item, SkinItem) and (not isinstance(first_item, dict) or "raw_item_data" not in first_item):
                         log.info("Cache missing raw_item_data, rebuilding.")
                         data = None
-            if data is None:
-                try: DATA_FILE.unlink()
-                except OSError: pass
-        
         if data is not None:
             if progress_callback: progress_callback("Loading cached database...")
             self._ensure_vpks_loaded()  # catalog checks both halves of event teleport effects
             if self._load_from_json(data) and len(self.items) > 0 and len(self.heroes) > 0:
+                data = None  # release transient dictionaries before indexing the catalog
                 log.info("Database JSON loaded")
                 if not self._ensure_items_game_in_cache():
                     log.error("Current items_game.txt unavailable")
@@ -130,8 +249,7 @@ class SkinDatabase:
             self.localization.clear()
             self.localization_en.clear()
             self._cached_slot_map = None
-            try: DATA_FILE.unlink()
-            except OSError: pass
+            data = None
         if progress_callback: progress_callback("Parsing game files...")
         return self._parse_from_vpk(progress_callback)
 
@@ -220,13 +338,13 @@ class SkinDatabase:
             tokens.update(self._load_tokens("english", "items"))
             # the ENGLISH tokens on their own: the web icon sources (the market, the wiki) are
             # English-only, so a localized name must never be sent there
-            self.localization_en = dict(tokens)
+            self.localization_en = tokens.copy() if self.item_language != "english" else tokens
             if self.item_language and self.item_language != "english":
                 over = self._load_tokens(self.item_language)
                 over.update(self._load_tokens(self.item_language, "items"))
                 tokens.update({k: v for k, v in over.items() if v})      # english stays as fallback
                 log.info("Overlaid %d '%s' tokens", len(over), self.item_language)
-            self.localization.update(tokens)
+            self.localization = tokens
             log.info(f"Loaded {len(self.localization)} localization tokens")
         except Exception as e:
             log.error(f"Error parsing localization: {e}")
@@ -237,7 +355,8 @@ class SkinDatabase:
         keys.update(str(g.get("token", "")).lstrip("#") for g in self.kinetic_registry.values())
         keys.update(k for k in self.localization_en if k.lower().startswith("loadoutslot_"))
         self.localization = {k: v for k, v in self.localization.items() if k in keys}
-        self.localization_en = {k: v for k, v in self.localization_en.items() if k in keys}
+        self.localization_en = (self.localization if self.item_language == "english" else
+                                {k: v for k, v in self.localization_en.items() if k in keys})
 
     def _load_slot_labels(self, root):
         resolver = self.slot_resolver
@@ -329,80 +448,24 @@ class SkinDatabase:
 
     def _load_from_json(self, data=None) -> bool:
         try:
-            if data is None:                          # initialize() passes its already-parsed copy -
-                with open(DATA_FILE, "r", encoding="utf-8") as f:   # the double read of the big
-                    data = json.load(f)              # cache file was pure startup cost
+            if data is None:
+                data = _read_catalog(DATA_FILE, decode_items=True)
             self.rarities = data.get("rarities", {})
             self.qualities = data.get("qualities", {})
             self._asset_modifiers_table = data.get("asset_modifiers_table") or {}
             self._cached_slot_map = data.get("slot_map") or {}
-            self.item_sets = data.get("item_sets") or {}
-            self.localization = data.get("labels") or {}
-            self.localization_en = data.get("labels_en") or self.localization.copy()
-            for name, item_data in data.get("items", {}).items():
-                if (not isinstance(item_data.get("raw_item_data"), dict)
-                        or not isinstance(item_data.get("prefab"), str)
-                        or not isinstance(item_data.get("model_player"), str)):
-                    log.warning("Corrupt catalog record %s, refreshing from game data", name)
+            for slots in self._cached_slot_map.values():
+                if not isinstance(slots, dict) or any(not isinstance(ids, list) for ids in slots.values()):
                     return False
-                used_by = item_data.get("used_by_heroes", [])
-                used_by_hero = used_by[0] if isinstance(used_by, list) and used_by else (used_by if isinstance(used_by, str) else "")
-                used_by_all = list(used_by) if isinstance(used_by, list) else ([used_by] if used_by else [])
-                styles = []
-                for sd in item_data.get("styles", []):
-                    styles.append(StyleDefinition(
-                        style_id=sd.get("style_id", 0), name=sd.get("name", ""),
-                        model_player=sd.get("model_player", ""), asset=sd.get("asset", ""),
-                        particles=sd.get("particles", []), models=sd.get("models", []),
-                        materials=sd.get("materials", []), textures=sd.get("textures", []),
-                        icons=sd.get("icons", []),
-                        raw_data=sd.get("raw_data", {}),
-                    ))
-                ability_overrides: list[AbilityOverride] = []
-                for ao in item_data.get("ability_overrides", []):
-                    ability_overrides.append(AbilityOverride(
-                        ability_id=ao.get("ability_id", ""), icon=ao.get("icon", ""),
-                        particles=ao.get("particles", []), projectiles=ao.get("projectiles", []),
-                        sounds=ao.get("sounds", []), cast_effect=ao.get("cast_effect", ""),
-                        hit_effect=ao.get("hit_effect", ""), modifier_effect=ao.get("modifier_effect", ""),
-                        raw_data=ao.get("raw_data", {}),
-                    ))
-                self.items[name] = SkinItem(
-                    item_id=item_data.get("id", 0), name=name,
-                    prefab=item_data.get("prefab", ""), rarity=item_data.get("rarity", ""),
-                    used_by_hero=used_by_hero, used_by_heroes_all=used_by_all, visual_assets=item_data.get("visual_assets", []),
-                    is_arcana=item_data.get("is_arcana", False), is_persona=item_data.get("is_persona", False),
-                    is_immortal=item_data.get("is_immortal", False), is_bugged=item_data.get("is_bugged", False),
-                    icon_path=item_data.get("icon_path", ""), particle_effect=item_data.get("particle_effect", ""),
-                    item_slot=canonical_slot(item_data.get("item_slot")), item_type=item_data.get("item_type", ""),
-                    quality=item_data.get("quality", ""), category=item_data.get("category", ""),
-                    slots=item_data.get("slots", []),
-                    model_paths=item_data.get("model_paths", []),
-                    material_paths=item_data.get("material_paths", []),
-                    particle_paths=item_data.get("particle_paths", []),
-                    animation_paths=item_data.get("animation_paths", []),
-                    texture_paths=item_data.get("texture_paths", []),
-                    sound_paths=item_data.get("sound_paths", []),
-                    model_player=item_data.get("model_player", ""),
-                    styles=styles, ability_overrides=ability_overrides,
-                    icons=item_data.get("icons", {}),
-                    asset_modifiers=item_data.get("asset_modifiers", []),
-                    is_loading_screen=item_data.get("is_loading_screen", False),
-                    is_effigy=item_data.get("is_effigy", False), is_music=item_data.get("is_music", False),
-                    is_tower=item_data.get("is_tower", False), is_base=item_data.get("is_base", False),
-                    is_fountain=item_data.get("is_fountain", False), is_gem=item_data.get("is_gem", False),
-                    gem_type=item_data.get("gem_type", ""), gem_particle=item_data.get("gem_particle", ""),
-                    gem_color=item_data.get("gem_color", ""), socketable_slots=item_data.get("socketable_slots", []),
-                    terrain_type=item_data.get("terrain_type", ""),
-                    terrain_resource_path=item_data.get("terrain_resource_path", ""),
-                    weather_particle_path=item_data.get("weather_particle_path", ""),
-                    courier_model_path=item_data.get("courier_model_path", ""),
-                    is_announcer=item_data.get("is_announcer", False),
-                    is_mega_kills=item_data.get("is_mega_kills", False),
-                    def_index=item_data.get("def_index", ""), class_name=item_data.get("class_name", ""),
-                    internal_name=item_data.get("internal_name", ""), localized_name=item_data.get("localized_name", ""),
-                    raw_item_data=item_data.get("raw_item_data", {}),
-                )
+            self.item_sets = data.get("item_sets") or {}
+            if not isinstance(self.item_sets, dict) or not isinstance(self._asset_modifiers_table, dict):
+                return False
+            self.localization = data.get("labels") or {}
+            self.localization_en = data.get("labels_en") or self.localization
+            strings: dict[str, str] = {}
+            for name, item_data in data.get("items", {}).items():
+                self.items[name] = (item_data if isinstance(item_data, SkinItem)
+                                    else _cached_item(name, item_data, strings))
             for hero_name, hero_data in data.get("heroes", {}).items():
                 if not isinstance(hero_data.get("items"), list):
                     return False
@@ -430,6 +493,7 @@ class SkinDatabase:
             if progress_callback: progress_callback("Parsing items_game.txt...")
             content = (CACHE_DIR / "items_game.txt").read_text(encoding="utf-8", errors="ignore")
             self._parse_items_game(content)
+            del content
             if not self.items:
                 log.error("No valid items in the game data")
                 return False
@@ -460,10 +524,12 @@ class SkinDatabase:
             self._retain_catalog_labels()
             self._items_game_data = None
             if progress_callback: progress_callback("Saving database cache...")
-            if len(self.items) > 0 and len(self.heroes) > 0: self._save_json()
+            self._save_json()
             self.resource_resolver = ResourceResolver(self.vpk_readers)
             log.info(f"Database ready: {len(self.items)} items, {len(self.heroes)} heroes")
             return True
+        except InterruptedError:
+            raise
         except Exception as e:
             log.error(f"VPK parse error: {e}", exc_info=True)
             return False
@@ -1508,19 +1574,6 @@ class SkinDatabase:
         root = data.get("items_game", data)
         self.kinetic_registry = kinetic.gem_registry(root if isinstance(root, dict) else {})
 
-    def _lower_files_map(self) -> Dict[str, str]:
-        """lower-case path -> the path as the VPK really keeps it, over every reader. VPK paths
-        are case-sensitive while the tables that name them are not always, so a model the exact
-        look-up missed is still found by its lower-case spelling."""
-        got = getattr(self, "_lower_map", None)
-        if got is None:
-            got = {}
-            for reader in self.vpk_readers:
-                for p in reader.files:
-                    got.setdefault(p.lower(), p)
-            self._lower_map = got
-        return got
-
     def _hero_model_modifiers(self, hero_name: str) -> Optional[Set[str]]:
         """
         The activity modifiers the hero's own compiled model carries - the animations the game's
@@ -1537,7 +1590,7 @@ class SkinDatabase:
         out: Optional[Set[str]] = None
         model = (self.hero_models or {}).get(hero_name, "")
         if model and self.vpk_readers:
-            path = model.lower()
+            path = VPKReader._normalize_path(model)
             if not path.endswith("_c"):
                 path += "_c"
             raw = b""
@@ -1546,14 +1599,6 @@ class SkinDatabase:
                     raw = reader.extract_to_bytes(path) or b""
                     if raw:
                         break
-            if not raw:                                # then the lower-case spelling of every reader
-                real = self._lower_files_map().get(path)
-                if real:
-                    for reader in self.vpk_readers:
-                        if real in reader.files:
-                            raw = reader.extract_to_bytes(real) or b""
-                            if raw:
-                                break
             if raw:
                 try:
                     out = kinetic.model_modifiers(raw)
@@ -1842,63 +1887,59 @@ class SkinDatabase:
     def _save_json(self):
         database = {
             "meta": {"item_language": self.item_language, "game_sig": self._game_signature(), "generated": datetime.now().isoformat(), "total_items": len(self.items), "total_heroes": len(self.heroes), "version": APP_VERSION, "cache_format": CACHE_FORMAT},
-            "rarities": self.rarities, "qualities": self.qualities, "heroes": self.heroes, "items": {},
+            "rarities": self.rarities, "qualities": self.qualities, "heroes": self.heroes,
             "asset_modifiers_table": getattr(self, "_asset_modifiers_table", None) or {},
             "item_sets": getattr(self, "item_sets", None) or {},
             "slot_map": self.slot_resolver.hero_slots,
             "labels": self.localization,
             "labels_en": self.localization_en if self.item_language != "english" else {},
         }
-        for name, item in self.items.items():
-            database["items"][name] = {
-                "id": item.item_id, "name": name, "prefab": item.prefab, "rarity": item.rarity, "icon_path": item.icon_path,
-                "used_by_heroes": list(dict.fromkeys(item.used_by_heroes_all or ([item.used_by_hero] if item.used_by_hero else []))),
-                "visual_assets": item.visual_assets, "is_arcana": item.is_arcana, "is_persona": item.is_persona,
-                "is_immortal": item.is_immortal, "is_bugged": item.is_bugged, "particle_effect": item.particle_effect,
-                "item_slot": item.item_slot, "item_type": getattr(item, 'item_type', ''), "quality": getattr(item, 'quality', ''),
-                "category": getattr(item, 'category', ''), "slots": getattr(item, 'slots', []),
-                "model_paths": item.model_paths, "material_paths": item.material_paths, "particle_paths": item.particle_paths,
-                "animation_paths": item.animation_paths, "texture_paths": getattr(item, 'texture_paths', []),
-                "sound_paths": getattr(item, 'sound_paths', []), "model_player": item.model_player,
-                "styles": [{"style_id": s.style_id, "name": s.name, "model_player": s.model_player, "asset": s.asset, "particles": s.particles, "models": s.models, "materials": s.materials, "textures": s.textures, "icons": s.icons, "raw_data": s.raw_data} for s in item.styles],
-                "ability_overrides": [{"ability_id": ao.ability_id, "icon": ao.icon, "particles": ao.particles, "projectiles": ao.projectiles, "sounds": ao.sounds, "cast_effect": ao.cast_effect, "hit_effect": ao.hit_effect, "modifier_effect": ao.modifier_effect, "raw_data": ao.raw_data} for ao in item.ability_overrides],
-                "icons": getattr(item, 'icons', {}), "asset_modifiers": item.asset_modifiers,
-                "is_loading_screen": item.is_loading_screen, "is_effigy": item.is_effigy, "is_music": item.is_music,
-                "is_tower": item.is_tower, "is_base": item.is_base, "is_fountain": item.is_fountain,
-                "is_gem": item.is_gem, "gem_type": item.gem_type, "gem_particle": item.gem_particle, "gem_color": item.gem_color,
-                "socketable_slots": item.socketable_slots, "terrain_type": item.terrain_type,
-                "terrain_resource_path": item.terrain_resource_path, "weather_particle_path": item.weather_particle_path,
-                "courier_model_path": item.courier_model_path, "is_announcer": item.is_announcer, "is_mega_kills": item.is_mega_kills,
-                "def_index": getattr(item, 'def_index', ''), "class_name": getattr(item, 'class_name', ''),
-                "internal_name": getattr(item, 'internal_name', ''), "localized_name": getattr(item, 'localized_name', ''),
-                "raw_item_data": item.raw_item_data,
-            }
-        blob = json.dumps(database, ensure_ascii=False, separators=(",", ":"))      # C encoder: several times faster than json.dump
-        tmp = DATA_FILE.with_suffix(".tmp")
-        tmp.write_text(blob, encoding="utf-8")
-        # a failed rename (an antivirus holding the fresh file on Windows)
-        # used to fail the whole parse at its last step - the next start then found no cache
-        # and re-parsed everything, which looked like the app had become permanently
-        # slower. The rename is retried, and the old cache is only ever replaced whole.
-        replaced = False
-        for _attempt in range(4):
-            try:
-                tmp.replace(DATA_FILE)                                             # a half-written cache can never be read
-                replaced = True
-                break
-            except OSError:
-                time.sleep(0.25)
-        if not replaced:
-            try:
-                DATA_FILE.unlink(missing_ok=True)                                  # the stale cache is worthless anyway
-                tmp.replace(DATA_FILE)                                             # ... but this complete new one is not
-                replaced = True
-            except OSError:
-                try: tmp.unlink(missing_ok=True)
-                except OSError: pass
-                log.warning("Database cache could not be written - it will be rebuilt on the next start")
-        if replaced:
-            log.info(f"Database saved: {DATA_FILE}")
+        try:
+            with atomic_output(DATA_FILE, retries=3) as stream:
+                stream.write(_encode_catalog(database)[:-1] + _ITEMS_START)
+                batch = {}
+                for name, item in self.items.items():
+                    batch[name] = self._cache_record(item)
+                    if len(batch) == 128:
+                        stream.write(_encode_catalog(batch)[1:-1] + b"\n")
+                        batch.clear()
+                        if name != next(reversed(self.items)):
+                            stream.write(b",")
+                if batch:
+                    stream.write(_encode_catalog(batch)[1:-1] + b"\n")
+                stream.write(b"}}")
+            log.info("Database saved: %s", DATA_FILE)
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning("Cannot save catalog, using data in memory: %s", exc)
+
+    @staticmethod
+    def _cache_record(item: SkinItem) -> dict:
+        record = {
+            "id": item.item_id, "prefab": item.prefab, "rarity": item.rarity, "icon_path": item.icon_path,
+            "used_by_heroes": list(dict.fromkeys(item.used_by_heroes_all or ([item.used_by_hero] if item.used_by_hero else []))),
+            "visual_assets": item.visual_assets, "is_arcana": item.is_arcana, "is_persona": item.is_persona,
+            "is_immortal": item.is_immortal, "is_bugged": item.is_bugged, "particle_effect": item.particle_effect,
+            "item_slot": item.item_slot, "item_type": getattr(item, 'item_type', ''), "quality": getattr(item, 'quality', ''),
+            "category": getattr(item, 'category', ''), "slots": getattr(item, 'slots', []),
+            "model_paths": item.model_paths, "material_paths": item.material_paths, "particle_paths": item.particle_paths,
+            "animation_paths": item.animation_paths, "texture_paths": getattr(item, 'texture_paths', []),
+            "sound_paths": getattr(item, 'sound_paths', []), "model_player": item.model_player,
+            "styles": [{"style_id": s.style_id, "name": s.name, "model_player": s.model_player, "asset": s.asset, "particles": s.particles, "models": s.models, "materials": s.materials, "textures": s.textures, "icons": s.icons, "raw_data": s.raw_data} for s in item.styles],
+            "ability_overrides": [{"ability_id": ao.ability_id, "icon": ao.icon, "particles": ao.particles, "projectiles": ao.projectiles, "sounds": ao.sounds, "cast_effect": ao.cast_effect, "hit_effect": ao.hit_effect, "modifier_effect": ao.modifier_effect, "raw_data": ao.raw_data} for ao in item.ability_overrides],
+            "icons": getattr(item, 'icons', {}), "asset_modifiers": item.asset_modifiers,
+            "is_loading_screen": item.is_loading_screen, "is_effigy": item.is_effigy, "is_music": item.is_music,
+            "is_tower": item.is_tower, "is_base": item.is_base, "is_fountain": item.is_fountain,
+            "is_gem": item.is_gem, "gem_type": item.gem_type, "gem_particle": item.gem_particle, "gem_color": item.gem_color,
+            "socketable_slots": item.socketable_slots, "terrain_type": item.terrain_type,
+            "terrain_resource_path": item.terrain_resource_path, "weather_particle_path": item.weather_particle_path,
+            "courier_model_path": item.courier_model_path, "is_announcer": item.is_announcer, "is_mega_kills": item.is_mega_kills,
+            "def_index": getattr(item, 'def_index', ''), "class_name": getattr(item, 'class_name', ''),
+            "internal_name": getattr(item, 'internal_name', ''), "localized_name": getattr(item, 'localized_name', ''),
+            "raw_item_data": item.raw_item_data,
+        }
+        # _load_from_json supplies defaults for optional fields, including old full records.
+        return {key: value for key, value in record.items()
+                if value or key in ("id", "prefab", "model_player", "raw_item_data")}
 
     def get_hero_skins(self, hero_name: str) -> List[SkinItem]:
         return self._hero_picks.get(hero_name, []).copy()
