@@ -3,21 +3,13 @@
 Chameleon — Dota 2 Skin Changer & Customizer
 """
 
-import os, sys, json, re, struct, zlib, shutil, time, copy, random, math, threading, subprocess, ctypes, fnmatch, base64, webbrowser
+import os, sys, json, re, struct, zlib, shutil, time, copy, random, math, threading, subprocess, ctypes, base64, webbrowser
 from pathlib import Path
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any, Set
 from urllib.parse import quote
-from concurrent.futures import ThreadPoolExecutor
 import logging
-
-requests: Any
-try:
-    import requests
-except ImportError:  # only needed for CDN icon download
-    requests = None
-
 
 if sys.platform == "win32":
     import winreg, ctypes.wintypes
@@ -27,11 +19,11 @@ if sys.platform == "win32":
             _stream.reconfigure(encoding="utf-8", errors="replace")
 
 APP_NAME = "Chameleon"
-APP_VERSION = "16.2.0"
+APP_VERSION = "16.2.1"
 # The layout of chameleon_data.json / the rules that fill it. Bumped when the same app version
 # would otherwise keep serving items parsed by an older rule set (arcana flags, kinetic offering,
 # slot maps ...): a mismatch forces one clean re-parse on the next start.
-CACHE_FORMAT = "16.2.0-catalog-7"
+CACHE_FORMAT = "16.2.1-catalog-7"
 
 CONFIG_DIR = Path(os.environ.get("CHAMELEON_HOME") or (Path.home() / ".chameleon"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
