@@ -1,5 +1,6 @@
 from .common import *
 import hashlib
+import tempfile
 import struct
 from .itemdef import add_particle_modifier, copy_particle_modifiers, resolve_prefabs, flatten_style
 from .kv import kv_base
@@ -166,7 +167,7 @@ class BackgroundVPKBuilder:
             return None
         st = src.stat()
         img = self.is_image(src)
-        key = hashlib.sha1(f"v4|{img}|{src.resolve()}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"v5|{img}|{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
         out = self.cache / "converted" / f"{key}.webm"
         if out.exists() and 1024 < out.stat().st_size <= self.MAX_OUT:
             return out
@@ -176,28 +177,32 @@ class BackgroundVPKBuilder:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         dur = 4.0 if img else max(1.0, min(self.MAX_SECONDS, self._duration(src)))
         bitrate = max(250_000, min(4_000_000, int(self.TARGET_BYTES * 8 / dur)))
-        for attempt in range(4):
-            if img:
-                cmd = [ff, "-y", "-loop", "1", "-framerate", "5", "-t", "4", "-i", str(src), "-vf", self.SCALE + ",format=yuv420p",
-                       "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", str(30 + attempt * 5), "-deadline", "good",
-                       "-cpu-used", "4", "-an", str(out)]
-            else:
-                cmd = [ff, "-y", "-i", str(src), "-t", f"{dur:.2f}", "-vf", self.SCALE + ",fps=30,format=yuv420p", "-c:v", "libvpx-vp9",
-                       "-pix_fmt", "yuv420p", "-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.25)), "-bufsize", str(bitrate * 2),
-                       "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1", "-threads", "0", "-an", str(out)]
-            try:
-                r = subprocess.run(cmd, capture_output=True, timeout=1800, creationflags=flags)
-            except (OSError, subprocess.TimeoutExpired) as ex:
-                self.last_error = f"ffmpeg failed: {ex}"
-                return None
-            if r.returncode != 0 or not out.exists() or out.stat().st_size < 1024:
-                out.unlink(missing_ok=True)
-                self.last_error = "ffmpeg could not convert this file"
-                return None
-            if out.stat().st_size <= self.MAX_OUT:
-                return out
-            bitrate = int(bitrate * 0.65)                    # still too big: encode again with a lower bitrate
-        out.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+            staged = Path(temp) / out.name
+            for attempt in range(4):
+                if img:
+                    cmd = [ff, "-y", "-loop", "1", "-framerate", "5", "-t", "4", "-i", str(src), "-vf", self.SCALE + ",format=yuv420p",
+                           "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", str(30 + attempt * 5), "-deadline", "good",
+                           "-cpu-used", "4", "-an", str(staged)]
+                else:
+                    cmd = [ff, "-y", "-i", str(src), "-t", f"{dur:.2f}", "-vf", self.SCALE + ",fps=30,format=yuv420p", "-c:v", "libvpx-vp9",
+                           "-pix_fmt", "yuv420p", "-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.25)), "-bufsize", str(bitrate * 2),
+                           "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1", "-threads", "0", "-an", str(staged)]
+                try:
+                    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       timeout=1800, creationflags=flags)
+                except (OSError, subprocess.TimeoutExpired) as ex:
+                    self.last_error = f"ffmpeg failed: {ex}"
+                    return None
+                if r.returncode != 0 or not staged.exists() or staged.stat().st_size < 1024:
+                    staged.unlink(missing_ok=True)
+                    self.last_error = "ffmpeg could not convert this file"
+                    return None
+                if staged.stat().st_size <= self.MAX_OUT:
+                    os.replace(staged, out)
+                    return out
+                bitrate = int(bitrate * 0.65)                    # still too big: encode again with a lower bitrate
+            staged.unlink(missing_ok=True)
         self.last_error = "The video stays above 14 MB even after compression - use a shorter one."
         return None
 
@@ -231,9 +236,12 @@ class BackgroundVPKBuilder:
                              Qt.TransformationMode.SmoothTransformation)
         out = self.cache / "converted" / (hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:16] + ".png")
         out.parent.mkdir(parents=True, exist_ok=True)
-        if not img.save(str(out)):
-            self.last_error = "the picture could not be saved"
-            return None
+        with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+            staged = Path(temp) / out.name
+            if not img.save(str(staged)):
+                self.last_error = "the picture could not be saved"
+                return None
+            os.replace(staged, out)
         return out
 
     def _add_menu(self, builder: 'VPKBuilder', media: bytes, blur: int = 0, dim: int = 10, image: bool = False) -> int:
@@ -288,7 +296,8 @@ class BackgroundVPKBuilder:
             if self.last_error:
                 return None
             # no ffmpeg: only a VP9 WebM can be trusted as-is
-            head = f.read_bytes()[:262144]
+            with f.open("rb") as stream:
+                head = stream.read(262144)
             if f.suffix.lower() != ".webm" or head[:4] != b"\x1a\x45\xdf\xa3":
                 self.last_error = ("ffmpeg is not installed, so this video cannot be converted. Install ffmpeg "
                                    "(https://ffmpeg.org) or choose a VP9 .webm.") if f.suffix.lower() != ".webm" else \
