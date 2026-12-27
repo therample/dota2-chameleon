@@ -91,6 +91,9 @@ class KeyValueParser:
         self.len = len(text)
 
     def parse(self) -> dict:
+        # A local pool shares repeated field names across tens of thousands of items.
+        # Avoid process-global interning of strings from arbitrary game data.
+        names: dict[str, str] = {}
         root: dict = {}
         stack = [root]
         current_key = None
@@ -113,7 +116,7 @@ class KeyValueParser:
                         if k in block:             # repeated key - the Valve duplicate-suffix path
                             kv_set_unique(block, k, v)
                         else:
-                            block[k] = v
+                            block[names.setdefault(k, k)] = v
                         continue
                     # Degenerate shape the Valve files never write (a BARE key with a quoted
                     # value: baseitem "1"): the pair ate this value AND the next quoted token.
@@ -151,7 +154,7 @@ class KeyValueParser:
             else:                              # bare token
                 token = m0
             if current_key is None:
-                current_key = token
+                current_key = names.setdefault(token, token)
             else:
                 block = stack[-1]
                 if current_key in block:       # repeated key - the Valve duplicate-suffix path
