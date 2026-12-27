@@ -1,6 +1,6 @@
 /* ================= apply progress card ================= */
 const STAGES=['scan','build','resources','extras','write','register'],STN={scan:'stScan',build:'stBuild',resources:'stResources',extras:'stExtras',write:'stWrite',register:'stRegister'};
-let povTimer=0;
+let povTimer=0,povHide=0;
 function povSteps(cur,done){
   const ci=STAGES.indexOf(cur);
   $('povs').innerHTML=STAGES.map((x,i)=>'<div class="st'+(done||i<ci?' done':(i===ci?' act':''))+'"><i></i>'+esc(t(STN[x]))+'</div>').join('');
@@ -13,7 +13,8 @@ function povSet(pct){
 }
 function onProgress(pct,stage,detail){
   const o=$('pov');
-  if(!o.classList.contains('on')){S.t0=Date.now();o.classList.remove('done','err');o.classList.add('on');clearInterval(povTimer);
+  if(!o.classList.contains('on')||o.classList.contains('done')){
+    clearTimeout(povHide);S.t0=Date.now();o.classList.remove('done','err');o.classList.add('on');clearInterval(povTimer);
     povTimer=setInterval(()=>{$('povtm').textContent=t('elapsed')+' '+((Date.now()-S.t0)/1000).toFixed(1)+'s'},200)}
   const stepN=Math.max(0,STAGES.indexOf(stage))+1;$('povt').textContent=t('building')+' · '+t('stepOf',{n:stepN,m:STAGES.length});$('povd').textContent=detail||t('working');$('ptxt').textContent=detail||t('working');
   povSteps(stage,false);povSet(pct);
@@ -23,7 +24,8 @@ function povFinish(ok){
   $('povt').textContent=ok?t('buildDone'):t('buildFail');
   if(ok){povSet(100);povSteps('register',true)}
   $('povtm').textContent=t('elapsed')+' '+((Date.now()-S.t0)/1000).toFixed(1)+'s';
-  setTimeout(()=>o.classList.remove('on'),ok?1900:4200);
+  clearTimeout(povHide);
+  povHide=setTimeout(()=>o.classList.remove('on'),ok?1900:4200);
 }
 function progress(msg){
   $('ptxt').textContent=msg;
