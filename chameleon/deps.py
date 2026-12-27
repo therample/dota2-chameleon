@@ -22,17 +22,16 @@ class BaseIndex:
 
     def __init__(self, readers: List[VPKReader]):
         self.readers = readers
-        self.map: Dict[str, VPKReader] = {}
-        for r in readers:
-            for p in r.files:
-                self.map.setdefault(p, r)
+
+    def _reader(self, path: str) -> Optional[VPKReader]:
+        return next((reader for reader in self.readers if path in reader.files), None)
 
     def resolve(self, path: str) -> Optional[str]:
         """Real path inside the VPKs for a logical path (`.vpcf` -> `.vpcf_c`), or None."""
         p = path.lower().replace("\\", "/").lstrip("/")
-        if p in self.map:
+        if self._reader(p) is not None:
             return p
-        if not p.endswith("_c") and (p + "_c") in self.map:
+        if not p.endswith("_c") and self._reader(p + "_c") is not None:
             return p + "_c"
         return None
 
@@ -40,7 +39,8 @@ class BaseIndex:
         real = self.resolve(path)
         if not real:
             return None
-        data = self.map[real].extract_to_bytes(real)
+        reader = self._reader(real)
+        data = reader.extract_to_bytes(real) if reader else None
         return (real, data) if data else None
 
 
