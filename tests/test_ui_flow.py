@@ -371,6 +371,33 @@ def run_probe(reduced):
         wait("S.sort==='rarity'")
         click('[data-act="dens"][data-v="l"]')
         wait("document.querySelector('#cgrid.d-l')")
+        # Large catalogs must preserve the full scroll range and style buttons, while
+        # only keeping a window of rows mounted across density and viewport changes.
+        js("""(()=>{S.grp=S.cats.find(g=>g.cats.some(c=>c.id==='loadings')).id;
+            S.cat='loadings';S.eq='';go('extras');return true})()""")
+        wait("S.catItems.length>1000&&$('cgrid')?.classList.contains('screens')&&!document.querySelector('.leaving')")
+        for width, height, density in ((1000, 640, 's'), (1400, 900, 'm'), (1200, 800, 'l')):
+            view.resize(width, height)
+            js(f"setDens('{density}')")
+            wait(f"$('cgrid').classList.contains('d-{density}')&&$('cgrid').children.length>0")
+            pump(200)
+            js("$('p-extras').scrollTop=$('p-extras').scrollHeight")
+            wait("""$('cgrid').lastElementChild?.dataset.n===prepare(S.catItems,'').at(-1).name
+                 && $('cgrid').children.length<200 && $('p-extras').scrollWidth<=$('p-extras').clientWidth""")
+            wait("""[...$('cgrid').querySelectorAll('img')].some(img=>img.naturalWidth>0)
+                 && iconBytes<=iconBudget""")
+            js("$('p-extras').scrollTop=0")
+            wait("$('cgrid').firstElementChild?.dataset.n===prepare(S.catItems,'')[0].name")
+        js("""(()=>{const list=prepare(S.catItems,''),i=list.findIndex(x=>x.styles?.length>1);
+            if(i<0)return false;const grid=$('cgrid'),s=getComputedStyle(grid);
+            const row=Math.floor(i/s.gridTemplateColumns.split(' ').length);
+            $('p-extras').scrollTop=grid.offsetTop+s.gridTemplateRows.split(' ').slice(0,row)
+                .reduce((n,r)=>n+parseFloat(r)+parseFloat(s.rowGap),0);return true})()""")
+        if js("S.catItems.some(x=>x.styles?.length>1)"):
+            wait("""[...$('cgrid').querySelectorAll('.card .styles')].some(el=>
+                    el.getBoundingClientRect().bottom<=el.closest('.card').getBoundingClientRect().bottom+1)""")
+        visit("settings")
+        wait("screenGrid===null && !document.querySelector('.screens')")
         for name in ("settings", "heroes", "extras", "queue", "home", "presets", "world", "favs") * 3:
             click(f'.nav[data-go="{name}"]')
             wait("document.querySelectorAll('.page.on').length===1 && document.querySelectorAll('.leaving').length<=1")
