@@ -1,5 +1,29 @@
 # Changelog
 
+## 16.2.1
+
+### Memory and responsiveness
+
+- The loading screen gallery now renders the visible rows and a small margin. Scrolling, switching sections and changing card size release offscreen elements. The first batch appears while the page opens.
+- Encoded icons have bounded caches in Python and the browser. The browser releases obsolete image URLs and cancels pending requests for cards that left the page.
+- A packed VPK index replaces per-file metadata dictionaries. Effect swaps and kinetic model lookups reuse that index. The catalog cache loads and saves in batches and continues to accept legacy records.
+- Large PNGs are encoded in strips. Video detection reads a bounded header. Completed builds release generated assets.
+
+### Reliability
+
+- Closing during catalog loading exits cleanly. Repeated clicks during a build no longer replace the pending selection.
+- A failed archive replacement rolls back registration files. Cursor backups survive filename case changes. Removing the managed autoexec block preserves the original line ending.
+- Invalid profiles suspend automatic game changes and are backed up when the installation is selected again. Invalid catalog records are rebuilt from game data.
+- Archive extraction validates bounds and checksums before publishing. Failed video conversions no longer populate the cache with partial files.
+- WebEngine limits access to local files and remote content. External links and downloaded icon data are checked before use.
+
+### Windows release
+
+- The one-file build omits unused PDF and Pillow plugins. The required QtWebEngine components and license notices are retained.
+- Windows CI checks dependencies, Python and JavaScript syntax, offline tests and packaging.
+
+Existing presets and settings are supported. The first launch after upgrading rebuilds the catalog once.
+
 ## 16.2.0
 
 ### Stability and packaging
