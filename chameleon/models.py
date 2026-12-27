@@ -3,7 +3,7 @@ from .common import *
 # DATA CLASSES
 # ==============================================================================
 
-@dataclass
+@dataclass(slots=True)
 class AbilityOverride:
     ability_id: str = ""
     icon: str = ""
@@ -15,7 +15,7 @@ class AbilityOverride:
     modifier_effect: str = ""
     raw_data: dict = field(default_factory=dict)
 
-@dataclass 
+@dataclass(slots=True)
 class StyleDefinition:
     style_id: int = 0
     name: str = "Default"
@@ -29,7 +29,7 @@ class StyleDefinition:
     ability_overrides: List[AbilityOverride] = field(default_factory=list)
     raw_data: dict = field(default_factory=dict)
 
-@dataclass
+@dataclass(slots=True)
 class SkinItem:
     item_id: int
     name: str
