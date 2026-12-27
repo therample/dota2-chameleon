@@ -2,6 +2,8 @@ from collections import OrderedDict, deque
 from dataclasses import replace
 
 from .qt import *
+from .atomic import atomic_write
+from .webicons import trusted_icon_url, MAX_PICTURE
 from .common import *
 from .vpk_io import *
 from .models import *
@@ -85,7 +87,7 @@ def _prepare(job: _Request, data: bytes, from_disk=False) -> str:
     png = _resize_png(image, limit) if rewrite else data
     if png and (rewrite or not from_disk):
         try:
-            job.file.write_bytes(png)
+            atomic_write(job.file, png)
         except OSError as exc:
             log.debug("Icon cache write for %s: %s", job.key, exc)
     if job.size < min(limit, side):
@@ -127,7 +129,9 @@ class _Worker(QThread):
     def _read(self, job: _Request):
         if job.mode in ("disk", "local"):
             try:
-                encoded = _prepare(job, job.file.read_bytes(), from_disk=True)
+                with job.file.open("rb") as stream:
+                    cached = stream.read(5 * 1024 * 1024 + 1)
+                encoded = _prepare(job, cached, from_disk=True) if len(cached) <= 5 * 1024 * 1024 else ""
             except OSError:
                 encoded = ""
             if encoded or job.mode == "disk":
@@ -155,6 +159,13 @@ class _Worker(QThread):
                 log.exception("Could not decode icon %s", job.key)
                 source, encoded = "error", ""
             self.done.emit(job, source, encoded)
+
+
+def _limit_reply(reply: QNetworkReply, limit: int):
+    def check_size():
+        if reply.bytesAvailable() > limit:
+            reply.abort()
+    reply.readyRead.connect(check_size)
 
 
 class _WebFetch:
@@ -203,7 +214,7 @@ class _WebFetch:
         self.queue.append((key, name))
         while len(self.queue) > self.MAX_QUEUE:
             drop = self.queue.popleft()
-            self.hub.pending.pop(drop[0], None)
+            self.hub.miss(drop[0])
             self.asked.discard(drop[0])
         if not self.timer.isActive():
             self.timer.start(50)
@@ -223,8 +234,7 @@ class _WebFetch:
 
     # ---- the ask loop
     def _tick(self):
-        if self.reply is not None:          # a reply is still open: come back later
-            self.timer.start(400)
+        if self.reply is not None:          # finished() schedules the next request
             return
         if not self.steps:
             if self.key:
@@ -245,6 +255,9 @@ class _WebFetch:
             if not self.steps:
                 return                      # nothing queued: the timer stays off until the next ask
         url, ua, mode = self.steps.pop(0)
+        if not trusted_icon_url(url):
+            self.timer.start(self.PIC_GAP)
+            return
         req = QNetworkRequest(QUrl(url))
         req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, ua)
         req.setRawHeader(b"Accept", b"text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8,*/*;q=0.5")
@@ -256,6 +269,8 @@ class _WebFetch:
         except (AttributeError, TypeError):
             pass
         reply = self.reply = self.hub.nam.get(req)
+        limit = MAX_PICTURE if mode == "raw" else 12 * 1024 * 1024
+        _limit_reply(reply, limit)
 
         def finished():
             if self.reply is not reply:
@@ -263,7 +278,7 @@ class _WebFetch:
                 return
             self.reply = None
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-            data = bytes(reply.readAll())
+            data = bytes(reply.read(limit + 1)) if reply.isOpen() and reply.bytesAvailable() <= limit else b""
             reply.deleteLater()
             self._answer(status, data, mode, url)
 
@@ -345,7 +360,7 @@ class _Hub(QObject):
     # Limit by bytes as well as by count. Loading screens can be far larger
     # than hero thumbnails. Decoded pixels are not retained on the GUI side.
     B64_KEEP = 1600
-    B64_BYTES = 32 * 1024 * 1024
+    B64_BYTES = 16 * 1024 * 1024
 
     def __init__(self):
         super().__init__()
@@ -401,6 +416,7 @@ class _Hub(QObject):
     def miss(self, key: str):
         if self.pending.pop(key, None) is not None:
             self.stats["missing"] += 1
+            self.icon_ready.emit(key, "")
 
     def submit(self, job: _Request):
         self.pending[job.key] = job
@@ -422,6 +438,7 @@ class _Hub(QObject):
         elif key == "item_kinetic_gem_icon":
             self.pending.pop(key)
             self.remember(job, KINETIC_GEM_ICON_B64)
+            self.icon_ready.emit(key, KINETIC_GEM_ICON_B64)
         elif job.kind == "hero" and self.source == "cdn" and job.mode == "cdn":
             self.game_fallback(job)
         elif job.kind == "hero" and ((self.source == "auto" and job.mode == "local")
@@ -445,6 +462,7 @@ class _Hub(QObject):
         req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, f"Chameleon/{APP_VERSION}")
         req.setTransferTimeout(4500)
         reply = self.nam.get(req)
+        _limit_reply(reply, MAX_PICTURE)
         self.replies[job.key] = reply
 
         def finished():
@@ -452,7 +470,7 @@ class _Hub(QObject):
             if self.replies.get(job.key) is not reply or self.pending.get(job.key) is not job:
                 return
             self.replies.pop(job.key)
-            data = bytes(reply.readAll())
+            data = bytes(reply.read(MAX_PICTURE + 1)) if reply.isOpen() else b""
             if not sniff_picture(data):
                 self._cdn(job, urls[1:])
             elif self.worker:
@@ -556,6 +574,8 @@ class IconManager:
             icon_path = (icon_path or "").strip() or KINETIC_GEM_ICON
         elif kind in ("hero", "hero_portrait"):
             name = name.removeprefix("npc_dota_hero_")
+            if not re.fullmatch(r"[a-zA-Z0-9_]{1,100}", name):
+                return "", ""
             key = f"{kind}_{name}"
         else:
             key = key or ("item_" + re.sub(r"[^a-zA-Z0-9_]", "_", name))
