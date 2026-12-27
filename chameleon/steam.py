@@ -10,9 +10,8 @@ class SteamDetector:
         if sys.platform == "win32":
             for reg_path in SteamDetector.REG_PATHS:
                 try:
-                    key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path)
-                    install_path, _ = winreg.QueryValueEx(key, "InstallPath")
-                    winreg.CloseKey(key)
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path) as key:
+                        install_path, _ = winreg.QueryValueEx(key, "InstallPath")
                     p = Path(install_path)
                     if p.exists(): return p
                 except Exception: continue
@@ -35,7 +34,11 @@ class SteamDetector:
         vdf_path = steam_path / "steamapps/libraryfolders.vdf"
         libraries = [steam_path / "steamapps"]
         if vdf_path.exists():
-            content = vdf_path.read_text(encoding="utf-8", errors="ignore")
+            try:
+                content = vdf_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError as exc:
+                log.warning("Cannot read Steam library list: %s", exc)
+                content = ""
             for m in re.findall(r'"path"\s+"([^"]+)"', content):
                 lib = Path(m.replace("\\\\", "/")) / "steamapps"
                 if lib.exists(): libraries.append(lib)
