@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Download for Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Chameleon 16.2.0 changelog"></a>
+  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Download for Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Chameleon 16.2.1 changelog"></a>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ Chameleon writes your selection to a separate VPK. Changes are local and your ac
 
 Close Dota 2. If you're upgrading, save your loadout in **Presets** and click **Restore** in the old version.
 
-Download `Chameleon-16.2.0-win-x64.exe` and the matching `.sha256` file from the [same release](https://github.com/therample/dota2-chameleon/releases/latest). [Check the checksum](ANTIVIRUS_notice_en.md) and run the EXE.
+Download `Chameleon-16.2.1-win-x64.exe` and the matching `.sha256` file from the [same release](https://github.com/therample/dota2-chameleon/releases/latest). [Check the checksum](ANTIVIRUS_notice_en.md) and run the EXE.
 
 ## 2. Build your loadout
 
