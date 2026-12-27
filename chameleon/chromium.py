@@ -45,6 +45,9 @@ def interface_html(*, font_cache: Path | None = None) -> str:
 
 
 def configure() -> None:
+    # Texture conversion uses element-wise NumPy operations, never threaded BLAS.
+    # Respect an explicit tuning choice, including when launched from a development shell.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     parts = [p for p in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split() if p]
     for i, p in enumerate(parts):
         if p.startswith("--disable-features="):
