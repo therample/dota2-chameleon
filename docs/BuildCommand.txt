@@ -1,6 +1,18 @@
 # Windows x64, CPython 3.15.2, PowerShell in repository root
 py -3.15 -m venv .venv
+if ($LASTEXITCODE) { throw "Could not create the virtual environment" }
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+if ($LASTEXITCODE) { throw "Dependency installation failed" }
 .\.venv\Scripts\python.exe -m pip check
+if ($LASTEXITCODE) { throw "Dependency check failed" }
+.\.venv\Scripts\python.exe -m compileall -q chameleon
+if ($LASTEXITCODE) { throw "Byte compilation failed" }
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+if ($LASTEXITCODE) { throw "Tests failed" }
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm Chameleon.spec
-Get-FileHash .\dist\Chameleon-16.2.0-win-x64.exe -Algorithm SHA256
+if ($LASTEXITCODE) { throw "Packaging failed" }
+$version = (Get-Content -Raw version).Trim()
+$exe = Get-Item -LiteralPath ".\dist\Chameleon-$version-win-x64.exe" -ErrorAction Stop
+$hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+"$hash  $($exe.Name)" | Set-Content -LiteralPath ($exe.FullName + '.sha256') -Encoding ascii
+Get-Content -LiteralPath ($exe.FullName + '.sha256')
