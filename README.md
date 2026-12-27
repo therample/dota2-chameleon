@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Скачать для Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Изменения в Chameleon 16.2.0"></a>
+  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Скачать для Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Изменения в Chameleon 16.2.1"></a>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ Chameleon записывает выбранные замены в отдельн
 
 Закройте Dota 2. Если обновляетесь, сохраните набор в **Пресеты** и нажмите **Сброс** в старой версии.
 
-Скачайте `Chameleon-16.2.0-win-x64.exe` и файл `.sha256` из [одного релиза](https://github.com/therample/dota2-chameleon/releases/latest). [Сверьте контрольную сумму](ANTIVIRUS_notice_ru.md) и запустите EXE.
+Скачайте `Chameleon-16.2.1-win-x64.exe` и файл `.sha256` из [одного релиза](https://github.com/therample/dota2-chameleon/releases/latest). [Сверьте контрольную сумму](ANTIVIRUS_notice_ru.md) и запустите EXE.
 
 ## 2. Соберите набор
 
