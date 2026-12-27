@@ -145,15 +145,28 @@ def decode_bc3(data: bytes, w: int, h: int) -> bytes:
     return bytes(px)
 
 
-def encode_png(rgba: bytes, w: int, h: int) -> bytes:
-    raw = b"".join(b"\x00" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
+def encode_png(rgba: bytes | bytearray, w: int, h: int) -> bytes:
+    # Equal-sized PNG scanlines, filter 0. No list of row copies or full-size joined buffer.
+    stride = w * 4
+    src = memoryview(rgba)
+    compressor = zlib.compressobj(6)
+    compressed = bytearray()
+    for start in range(0, h, 64):
+        rows = min(h - start, 64)
+        block = bytearray((stride + 1) * rows)
+        for row in range(rows):
+            pos = row * (stride + 1) + 1
+            offset = (start + row) * stride
+            block[pos:pos + stride] = src[offset:offset + stride]
+        compressed.extend(compressor.compress(block))
+    compressed.extend(compressor.flush())
 
     def chunk(t: bytes, d: bytes) -> bytes:
         c = struct.pack(">I", len(d)) + t + d
-        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+        return c + struct.pack(">I", zlib.crc32(d, zlib.crc32(t)) & 0xFFFFFFFF)
 
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", bytes(compressed)) + chunk(b"IEND", b""))
 
 
 # ------------------------------------------------------------------ container
@@ -606,9 +619,12 @@ def decode_vtex_c(data: bytes) -> Optional[bytes]:
             b = bytearray(raw[:w * h * 4]); b[0::4], b[2::4] = raw[2:w * h * 4:4], raw[0:w * h * 4:4]; rgba = b
             ycocg = _is_ycocg(data) or _looks_ycocg(rgba)
         elif fmt == F_I8:
-            rgba = bytearray(b"".join(bytes((v, v, v, 255)) for v in raw[:w * h]))
+            rgba = bytearray(b"\xff") * (w * h * 4)
+            rgba[::4] = rgba[1::4] = rgba[2::4] = raw[:w * h]
         elif fmt == F_IA88:
-            rgba = bytearray(b"".join(bytes((raw[i], raw[i], raw[i], raw[i + 1])) for i in range(0, w * h * 2, 2)))
+            rgba = bytearray(w * h * 4)
+            rgba[::4] = rgba[1::4] = rgba[2::4] = raw[:w * h * 2:2]
+            rgba[3::4] = raw[1:w * h * 2:2]
         elif fmt == F_BC7:
             try:
                 from PIL import Image                      # optional dependency
@@ -632,6 +648,6 @@ def decode_vtex_c(data: bytes) -> Optional[bytes]:
             for y in range(ch):
                 cut += rgba[y * stride:(y * stride) + cw * 4]
             rgba, w, h = cut, cw, ch
-        return encode_png(bytes(rgba), w, h)
+        return encode_png(rgba, w, h)
     except Exception:
         return None
