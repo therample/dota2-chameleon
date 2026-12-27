@@ -70,16 +70,23 @@ function loadCategory(direction=0){
   cancelBatch();
   clearTimeout(S._et);
   const request=++catRequest,category=S.cat;
-  S.rt++;S.catItems=[];
+  S.rt++;
   const input=$('cq');if(input)input.value=S.eq;
   const count=$('ccount');if(count)count.textContent='';
-  return cham.get_category_items(category).then(s=>{
-    if(request!==catRequest||category!==S.cat||S.page!=='extras')return;
-    S.catItems=J(s)||[];
-    S.catItems.forEach(x=>{S.regCat[x.name]=category});
+  const show=()=>{
     drawCat(direction);
     const pg=$('p-extras');
     pg.scrollTop=isTP(category)?tabPositions.get(category)||0:0;
+  };
+  if(category===S.cachedCat&&LANG===S.cachedLang&&S.catItems.length){
+    show();return;
+  }
+  S.catItems=[];S.screenOrder=null;
+  return cham.get_category_items(category).then(s=>{
+    if(request!==catRequest||category!==S.cat||S.page!=='extras')return;
+    S.catItems=J(s)||[];
+    S.cachedCat=category;S.cachedLang=LANG;
+    show();
   }).catch(err=>{
     if(request!==catRequest||S.page!=='extras')return;
     console.error(err);
@@ -104,11 +111,16 @@ function drawCat(direction=0){
   stopPreview();
   const g=$('cgrid');if(!g||S.page!=='extras')return;S.rt++;
   cancelBatch();releaseGrid(g);g.inert=false;
+  g.classList.remove('screens');g.style.gridTemplateRows='';
   const courier=S.cat==='courier_effects',team=S.cat==='team_teleports';
   g.classList.toggle('effect-grid',courier||team);
   g.classList.toggle('team-grid',team);
   g.parentNode.querySelector('.tbar').classList.toggle('effects-only',courier||team);
-  const list=prepare(S.catItems,S.eq);
+  // Reopening the same unfiltered screen list does not change its sort order.
+  const reuse=S.cat==='loadings'&&!S.eq;
+  const list=reuse&&S.screenOrder?.source===S.catItems&&S.screenOrder.sort===S.sort
+    ?S.screenOrder.items:prepare(S.catItems,S.eq);
+  if(reuse)S.screenOrder={source:S.catItems,sort:S.sort,items:list};
   if(courier){
     const order=['Air','Ambience','Aura'];
     const rank=x=>x.name.startsWith('Ghostly ')?'zz':x.name.split(' ')[0];
