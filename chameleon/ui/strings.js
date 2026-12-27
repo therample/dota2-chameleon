@@ -108,6 +108,11 @@ const TR={
 Object.assign(TR.ru,{
   replacePreset:'Перезаписать пресет?',overwrite:'Перезаписать',presetCount:'Предметов',brokenPreset:'Ошибка чтения файла',presetRemoved:'Пресет удалён',ordinary:'Обычные',teams:'Командные',
   recent:'Недавние герои',pickHero:'Выбрать героя',collection:'Коллекция',newLook:'Образы героев',
+  windowMin:'Свернуть',windowMax:'Развернуть или восстановить',windowClose:'Закрыть',
+  saveError:'Не удалось сохранить настройки. Проверь свободное место и права на папку профиля.',
+  busyError:'Дождись завершения сборки.',cacheError:'Не удалось очистить кеш. Проверь права доступа.',
+  restoreError:'Не удалось восстановить файлы. Закрой Dota 2 и повтори попытку.',
+  profileError:'Не удалось прочитать настройки. Выбери папку Dota 2. Старая конфигурация сохранится в файле .bak.',
   loadError:'Не удалось открыть раздел',retryHint:'Выбери раздел ещё раз',presetError:'Не удалось изменить пресет',
   emptyPreset:'Введи название пресета',savedPreset:'Пресет сохранён',searchFav:'Поиск в избранном',
   confirmDelete:'Удалить пресет?',cancel:'Отмена',deletePreset:'Удалить',clearPicks:'Очистить выбранные предметы?',
@@ -117,6 +122,11 @@ Object.assign(TR.ru,{
 Object.assign(TR.en,{
   replacePreset:'Replace this preset?',overwrite:'Replace',presetCount:'Items',brokenPreset:'Cannot read preset',presetRemoved:'Preset removed',ordinary:'Standard',teams:'Teams',
   recent:'Recent heroes',pickHero:'Choose hero',collection:'Collection',newLook:'Hero looks',
+  windowMin:'Minimize',windowMax:'Maximize or restore',windowClose:'Close',
+  saveError:'Could not save settings. Check free space and profile folder permissions.',
+  busyError:'Wait for the build to finish.',cacheError:'Could not clear the cache. Check folder permissions.',
+  restoreError:'Could not restore files. Close Dota 2 and try again.',
+  profileError:'Cannot read settings. Select the Dota 2 folder. Your old configuration will be kept in a .bak file.',
   loadError:'Could not open this page',retryHint:'Select the page again to retry',presetError:'Could not update preset',
   emptyPreset:'Enter a preset name',savedPreset:'Preset saved',searchFav:'Search favorites',
   confirmDelete:'Delete this preset?',cancel:'Cancel',deletePreset:'Delete',clearPicks:'Clear selected items?',
@@ -125,4 +135,9 @@ Object.assign(TR.en,{
 });
 let LANG='en';
 const t=(k,v)=>{let s=(TR[LANG]&&TR[LANG][k])||TR.en[k]||k;if(v)for(const x in v)s=s.replace('{'+x+'}',v[x]);return s};
-const applyStatic=()=>document.querySelectorAll('[data-t]').forEach(e=>{e.textContent=t(e.getAttribute('data-t'))});
+function applyStatic(){
+  document.querySelectorAll('[data-t]').forEach(e=>{e.textContent=t(e.dataset.t)});
+  for(const [action,key] of Object.entries({min:'windowMin',max:'windowMax',close:'windowClose'})){
+    document.querySelector('[data-win="'+action+'"]')?.setAttribute('aria-label',t(key));
+  }
+}
