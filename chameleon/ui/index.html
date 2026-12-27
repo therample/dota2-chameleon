@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src qrc: 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Chameleon</title>
 <style>
@@ -69,7 +70,7 @@
       </div>
     </div>
   </div>
-  <div id="pov">
+  <div id="pov" role="status">
     <div class="ringw"><svg class="ring" viewBox="0 0 78 78"><circle class="bg" cx="39" cy="39" r="32"/><circle class="fg" id="povring" cx="39" cy="39" r="32"/></svg><div class="pp" id="povp">0%</div></div>
     <div class="rt"><div class="tt"><span id="povt"></span><span class="tm" id="povtm"></span></div><div class="dd" id="povd"></div><div class="bar3"><i id="povb"></i></div><div class="tl" id="povs"></div></div>
   </div>
@@ -97,7 +98,7 @@
     </div>
   </div></div>
   <div id="toasts" aria-live="polite"></div>
-  <div id="loading">
+  <div id="loading" role="status">
     <div class="lshield"><svg viewBox="0 0 24 24"><path d="M12 2.5l8 3.2v5.6c0 5-3.4 8.6-8 10.2-4.6-1.6-8-5.2-8-10.2V5.7z"/><path d="M8.6 12l2.4 2.4 4.4-4.8"/></svg></div>
     <div class="lname">CHAMELEON</div>
     <div class="lbarw"><div class="lbar"><i id="lbar"></i></div><div class="lrow"><span id="lstep"></span><span id="lpct">0%</span></div></div>
@@ -115,7 +116,7 @@
 /* ================= state & helpers ================= */
 let cham=null;
 const S={heroes:[],attributeIcons:{},attr:'',cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},counts:{heroes:{},slots:{}},page:'home',grp:'world',cat:'weather',cats:[],catItems:[],
-  reg:{},regCat:{},icons:{},heroView:(()=>{try{return localStorage.getItem('chameleon.heroView')==='portrait'?'portrait':'compact'}catch(e){return 'compact'}})(),hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
+  reg:{},icons:{},heroView:(()=>{try{return localStorage.getItem('chameleon.heroView')==='portrait'?'portrait':'compact'}catch(e){return 'compact'}})(),hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
 const NAV=[['home','i-home'],['heroes','i-heroes'],['extras','i-extras'],['world','i-world'],['favs','i-star'],['sp'],['queue','i-queue'],['launch','i-rocket'],['presets','i-preset'],['settings','i-settings']];
 const NAVT={home:'home',heroes:'heroes',extras:'extras',world:'world',favs:'favs',queue:'selected',launch:'launchp',presets:'presets',settings:'settings'};
 
@@ -270,7 +271,7 @@ function loadFinish(ok){
   el.classList.toggle('fail',!ok);
   if(!ok){
     L.stopped=true;
-    $('lstep').textContent=t('ld_fail');
+    $('lstep').textContent=t(L.profileError?'profileError':'ld_fail');
     return;
   }
   L.done=true;L.stopped=true;L.target=L.pct=100;
@@ -290,6 +291,14 @@ function onReady(){
 new QWebChannel(qt.webChannelTransport,ch=>{
   cham=ch.objects.chameleon;buildNav();applyStatic();buildLoading();
   cham.statusChanged.connect(m=>{
+    const issue={
+      'Error: could not save settings':'saveError',
+      'Error: wait for the current build':'busyError',
+      'Error: wait for the build to finish before closing':'busyError',
+      'Error: restore failed. Close Dota 2 and retry.':'restoreError',
+      'Error: cannot clear cache':'cacheError'
+    }[m];
+    if(issue){progress(t(issue));toast(t(issue),'err');return}
     if(m==='Settings saved'){
       m=t('settingsSaved');
       progress(m);toast(m,'ok','settings');return;
@@ -321,6 +330,7 @@ new QWebChannel(qt.webChannelTransport,ch=>{
     const st=J(await cham.get_status())||{};
     if(st.version)$('ver').textContent='v'+st.version;
     if(S.ready)return;
+    L.profileError=st.profile_error;
     if(st.language && TR[st.language] && LANG!==st.language){
       LANG=st.language;applyStatic();
       if(L.target<14)$('lstep').textContent=t('ld_start');
