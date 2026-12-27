@@ -1,4 +1,5 @@
 from .common import *
+from .atomic import atomic_write
 from .signatures import SignatureManager
 
 MARKER = "Chameleon"          # written beside every line we add so it can be found and removed again
@@ -125,9 +126,7 @@ class GameInfoManager:
 
     @staticmethod
     def _write(p: Path, text: str):
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_bytes(text.encode("latin1"))
-        os.replace(tmp, p)
+        atomic_write(p, text.encode("latin1"))
 
     def is_injected(self) -> bool:
         return self.branch_path.exists() and _TAG in self._read(self.branch_path)
@@ -138,7 +137,7 @@ class GameInfoManager:
             return
         text = self._read(self.branch_path)
         self.backup_path.parent.mkdir(parents=True, exist_ok=True)
-        self.backup_path.write_bytes(strip_patch(text).encode("latin1"))
+        atomic_write(self.backup_path, strip_patch(text).encode("latin1"))
 
     def inject_vpk(self) -> bool:
         if not self.main_path.exists() or not self.branch_path.exists():
