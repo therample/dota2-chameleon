@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .common import *
+from .atomic import atomic_write
 
 CURSOR_DIR = ("game", "dota", "resource", "cursor")
 CURSOR_EXTS = (".bmp", ".ani", ".cur")
@@ -249,7 +250,7 @@ class CursorPackInstaller:
             return out
         prefix = (VPK_CURSOR_ROOT + pack_folder.replace("\\", "/").strip("/").lower() + "/").lower()
         for r in self.readers:
-            for path, _entry in r.files.items():
+            for path in r.files:
                 low = path.lower()
                 if low.startswith(prefix) and low.endswith(".bmp") and "/" not in path[len(prefix):]:
                     data = r.extract_to_bytes(path)
@@ -289,17 +290,16 @@ class CursorPackInstaller:
 
     def installed_pack(self) -> str:
         try:
-            import json as _json
-            return _json.loads(self.state_file.read_text(encoding="utf-8")).get("pack", "")
+            pack = self._state().get("pack", "")
+            return pack if isinstance(pack, str) else ""
         except (OSError, ValueError):
             return ""
 
     def _mark(self, pack: str):
-        import json as _json
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         state = self._state()
         state["pack"] = pack
-        self.state_file.write_text(_json.dumps(state), encoding="utf-8")
+        atomic_write(self.state_file, json.dumps(state).encode("utf-8"))
 
     def _state(self):
         if not self.state_file.exists():
@@ -313,6 +313,11 @@ class CursorPackInstaller:
             for name in state.get(key, []):
                 if not self._cursor_file(name):
                     raise ValueError("Invalid cursor file name")
+        if "backed" not in state:
+            # Older releases kept only the pack name alongside the cursor backups.
+            state["backed"] = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
+        if set(map(str.lower, state.get("made", []))).intersection(map(str.lower, state["backed"])):
+            raise ValueError("Conflicting cursor backup entries")
         return state
 
     @staticmethod
@@ -467,16 +472,12 @@ class CursorPackInstaller:
         if not self.state_file.is_file():
             return 0
         state = self._state()
-        # Pre-16.2 manifests recorded only the pack name.
-        backed = state.get("backed")
-        if backed is None:
-            backed = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
         n = 0
-        for name in backed:
+        for name in state["backed"]:
             data = (self.backup_dir / name).read_bytes()
             target = self.live / name
             if not _same_bytes(target, data):
-                target.write_bytes(data)
+                atomic_write(target, data)
                 n += 1
         for name in state.get("made", []):
             (self.live / name).unlink(missing_ok=True)
@@ -486,22 +487,24 @@ class CursorPackInstaller:
     def _write_over(self, target_name: str, data: bytes) -> int:
         if not self._cursor_file(target_name):
             raise ValueError("Invalid cursor target")
+        state = self._state()
+        made = state.setdefault("made", [])
+        # Two packs can use different casing for the same Windows file. Reuse
+        # the original spelling so the second write cannot replace its backup.
+        known = {name.lower(): name for name in state["backed"] + made}
+        target_name = known.get(target_name.lower(), target_name)
         target = self.live / target_name
         if _same_bytes(target, data):
             return 0
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        state = self._state()
-        if "backed" not in state:
-            state["backed"] = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
-        made = state.setdefault("made", [])
-        if target_name not in state["backed"] and target_name not in made:
+        if target_name.lower() not in known:
             if target.is_file():
-                (self.backup_dir / target_name).write_bytes(target.read_bytes())
+                atomic_write(self.backup_dir / target_name, target.read_bytes())
                 state["backed"].append(target_name)
             else:
                 made.append(target_name)
-            self.state_file.write_text(json.dumps(state), encoding="utf-8")
-        target.write_bytes(data)
+            atomic_write(self.state_file, json.dumps(state).encode("utf-8"))
+        atomic_write(target, data)
         return 1
 
 
