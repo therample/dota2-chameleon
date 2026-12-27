@@ -115,9 +115,9 @@ document.addEventListener('click',e=>{
     case 'apply':rpcPage('apply',String(totalSelected()));$('applyBtn').disabled=true;onProgress(2,'scan',t('working'));cham.apply_all();break;
     case 'retryFolder':retryFolder();break;
     case 'dpath':cham.browse_dota_path().then(p=>{if(p&&$('dp')){$('dp').textContent=p;toast(t('restartFolder'),'ok')}});break;
-    case 'cclear':cham.clear_cache();setTimeout(renderSettings,300);break;
+    case 'cclear':cham.clear_cache().then(()=>{if(S.page==='settings')renderSettings()});break;
     case 'icclear':cham.clear_icon_cache().then(()=>{resetIcons();toast(t('icCleared'),'ok');renderSettings()});break;
-    case 'rebuild':cham.rebuild_database();toast(t('rebuildToast'),'ok');break;
+    case 'rebuild':cham.rebuild_database().then(ok=>{if(ok)toast(t('rebuildToast'),'ok')});break;
     case 'licenses':cham.open_licenses();break;
     case 'sw':{
       tt.classList.toggle('on');const on=tt.classList.contains('on'),id=tt.getAttribute('data-id');
@@ -142,10 +142,10 @@ function onChoice(a,v){
   else if(a==='swap')cham.set_option('particle_swap',v);
   else if(a==='defmode')cham.set_option('default_mode',v);
   else if(a==='effmode')cham.set_option('effect_mode',v);
-  else if(a==='icfield'){cham.set_option('icon_field',v);resetIcons();S.catItems=[];S.catalog=null;S.featured=[];toast(t('icCleared'),'ok')}
+  else if(a==='icfield'){cham.set_option('icon_field',v);resetIcons();S.catItems=[];S.screenOrder=null;S.catalog=null;S.featured=[];toast(t('icCleared'),'ok')}
   else if(a==='icsource'){cham.set_option('icon_source',v);resetIcons()}
   else if(a==='icitem'){cham.set_option('icon_item_source',v);resetIcons()}
-  else if(a==='rarcolors'){RARITY_COLORS_ON=(v==='colors');cham.set_option('show_rarity_colors',v==='colors'?'true':'false');S.catalog=null;S.catItems=[];S.featured=[];}
+  else if(a==='rarcolors'){RARITY_COLORS_ON=(v==='colors');cham.set_option('show_rarity_colors',v==='colors'?'true':'false');S.catalog=null;S.catItems=[];S.screenOrder=null;S.featured=[];}
   else if(a==='uilang'){LANG=v;S.cfg.language=v;cham.set_option('language',LANG).then(()=>{retitle();if(S.page==='settings')go('settings',{still:true})})}
 
 }
@@ -194,5 +194,5 @@ document.addEventListener('keydown',e=>{
   }
   if(e.key==='Escape'&&S.page==='heroes'&&S.cur){S.cur=null;S.catalog=null;go('heroes',{still:true})}
   if(e.key==='/'&&document.activeElement.tagName!=='INPUT'){const q=$('p-'+S.page)?.querySelector('input.search');if(q){e.preventDefault();q.focus()}}
-  if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!$('applyBtn').disabled){$('applyBtn').click()}
+  if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat&&S.ready&&!$('applyBtn').disabled){e.preventDefault();$('applyBtn').click()}
 });
