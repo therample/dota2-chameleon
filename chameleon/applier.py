@@ -1,5 +1,7 @@
 from .common import *
+from .atomic import atomic_output, atomic_write
 import tempfile
+from contextlib import contextmanager
 from .deps import BaseIndex, walk
 from .itemdef import *
 from .itemdef import merge_asset_modifiers
@@ -371,8 +373,16 @@ class SkinApplier:
         return not Path(str(self.pak_path) + ".off").exists()
 
     def set_enabled(self, on: bool) -> bool:
+        if not self._build_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._switch_archive(on)
+        finally:
+            self._build_lock.release()
+
+    def _switch_archive(self, on: bool) -> bool:
         pak, off = self.pak_path, Path(str(self.pak_path) + ".off")
-        if self._build_lock.locked() or (pak.exists() and off.exists()):
+        if pak.exists() and off.exists():
             return False
         moved = False
         if on and off.exists():
@@ -405,7 +415,7 @@ class SkinApplier:
             url = "steam://run/570//" + quote(launch_params, safe="-") if launch_params else "steam://run/570"
             if not webbrowser.open(url):
                 return False
-            log.info(f"Launching Dota 2 with params: {launch_params}")
+            log.info("Launching Dota 2")
             return True
         except Exception as e:
             log.error(f"Launch error: {e}")
@@ -413,11 +423,7 @@ class SkinApplier:
 
     # ================================================================== items_game
     def _load_items_game(self):
-        """The parsed items_game tree: parsed once per file version and then served from
-        a pickle snapshot - in memory AND on disk (the build MUTATES the tree, so every commit
-        needs a fresh copy; an unpickle round trip is many times faster than re-parsing the
-        ~50 MB text, which used to happen on the first Apply of every session)."""
-        import io
+        """Each build mutates its own tree. Stream the optional snapshot without retaining it."""
         import pickle
 
         class TreeReader(pickle.Unpickler):
@@ -432,26 +438,20 @@ class SkinApplier:
             stamp = (st.st_mtime_ns, st.st_size)
         except OSError:
             stamp = None
-        cached = getattr(self, "_items_game_cache", None)
-        if cached is not None and cached[0] == stamp and stamp is not None:
+        snap = CACHE_DIR / "items_game_snapshot.bin"
+        if stamp is not None and snap.is_file():
             try:
-                return pickle.loads(cached[1])[1]
-            except Exception:
-                pass                                    # a stale/broken snapshot: re-parse below
-        if stamp is not None:
-            try:                                         # a previous session may have left the
-                snap = CACHE_DIR / "items_game_snapshot.bin"   # parsed tree right here (same stamp)
-                if snap.exists():
-                    raw = snap.read_bytes()
-                    disk_stamp, disk_tree = TreeReader(io.BytesIO(raw)).load()
-                    if (disk_stamp == stamp and isinstance(disk_tree, tuple) and len(disk_tree) == 4
-                            and all(isinstance(part, dict) for part in disk_tree)):
-                        self._items_game_cache = (stamp, raw)
-                        return disk_tree
-            except Exception:
-                pass
+                with snap.open("rb") as stream:
+                    disk_stamp, disk_tree = TreeReader(stream).load()
+                if (disk_stamp == stamp and isinstance(disk_tree, tuple) and len(disk_tree) == 4
+                        and all(isinstance(part, dict) for part in disk_tree)):
+                    return disk_tree
+                del disk_tree
+            except Exception as exc:
+                log.warning("Ignoring unreadable item snapshot: %s", exc)
         text = path.read_text(encoding="utf-8", errors="ignore")
         data = KeyValueParser(text).parse()
+        del text
         root = data.get("items_game", data)
         items = root.get("items", {})
         if not items:
@@ -461,19 +461,11 @@ class SkinApplier:
                      and k.isdigit() and isinstance(v, dict)}
         loaded = (data, root, items, root.get("prefabs", {}))
         if stamp is not None:
-            blob = None
             try:
-                blob = pickle.dumps((stamp, loaded), pickle.HIGHEST_PROTOCOL)
-            except Exception:
-                blob = None
-            if blob is not None:
-                self._items_game_cache = (stamp, blob)
-                try:                                     # best effort: the snapshot is an optimization,
-                    tmp = CACHE_DIR / "items_game_snapshot.bin.tmp"   # never a dependency
-                    tmp.write_bytes(blob)
-                    tmp.replace(CACHE_DIR / "items_game_snapshot.bin")
-                except Exception:
-                    pass
+                with atomic_output(snap) as output:
+                    pickle.dump((stamp, loaded), output, pickle.HIGHEST_PROTOCOL)
+            except (OSError, pickle.PickleError, RecursionError) as exc:
+                log.warning("Skipping item snapshot: %s", exc)
         return loaded
 
     @staticmethod
@@ -502,10 +494,18 @@ class SkinApplier:
     # ---- stock paths: keep models after a reconnect (technique of Dota2 Mod Manager) ----
     # The server names the STOCK model paths; after a reconnect the client only loads those. So the chosen model is written under
     # the stock path (a file swap) and the model modifier is dropped, instead of pointing items_game at a path that is not loaded.
-    def _all_files(self) -> Dict[str, str]:
-        if getattr(self, "_files_cache", None) is None:
-            self._files_cache = {fp.lower(): fp for r in self.database.vpk_readers for fp in r.files}
-        return self._files_cache
+    def _swap_stock_file(self, stock: str, replacement: str) -> bool:
+        # The reader already indexes normalized paths. A single effect should
+        # never allocate another dictionary of every path in every archive.
+        stock = VPKReader._normalize_path(stock)
+        replacement = VPKReader._normalize_path(replacement)
+        if not replacement or stock == replacement:
+            return False
+        readers = self.database.vpk_readers
+        if not all(any(name in reader.files for reader in readers) for name in (stock, replacement)):
+            return False
+        self._swap_pairs[stock] = replacement
+        return True
 
     CURSOR_EXTS = (".cur", ".ani", ".bmp")
 
@@ -523,15 +523,13 @@ class SkinApplier:
             return 0
         if cat in ("announcers", "mega_kills"):
             return self._announcer_scripts(cat, mods)
-        files = self._all_files()
         if cat == "shaders":
             # post-processing: the game draws the map through one material - the chosen one is written over it
             stock = "materials/dev/deferred_post_process.vmat_c"
             for s in self.database._all_strings(src.get("visuals", {})):
                 low = s.lower().replace(".vmat\"", ".vmat")
                 cand = low if low.endswith(".vmat_c") else (low + "_c" if low.endswith(".vmat") else "")
-                if cand and cand in files and stock in files and files[cand] != files[stock]:
-                    self._swap_pairs[files[stock]] = files[cand]
+                if self._swap_stock_file(stock, cand):
                     return 1
             return 0
         if cat == "emblems":
@@ -540,8 +538,7 @@ class SkinApplier:
                 if str(v.get("type", "")).lower() == "particle_create":
                     mod_path = normalise_path(str(v.get("modifier") or "")).lower()
                     cand = mod_path if mod_path.endswith("_c") else mod_path + "_c"
-                    if cand in files and ring in files and files[cand] != files[ring]:
-                        self._swap_pairs[files[ring]] = files[cand]
+                    if self._swap_stock_file(ring, cand):
                         return 1
             return 0
         return 0
@@ -1347,13 +1344,17 @@ class SkinApplier:
 
     AUTOEXEC_BEGIN = "// >>> Chameleon (managed block, removed on Restore)"
     AUTOEXEC_END = "// <<< Chameleon"
+    AUTOEXEC_JOIN = " [added newline]"
 
     @property
     def autoexec_path(self) -> Path:
         return self.dota_path / "game" / "dota" / "cfg" / "autoexec.cfg"
 
     def _strip_autoexec_block(self, text: str) -> str:
-        pat = re.compile(re.escape(self.AUTOEXEC_BEGIN) + r".*?" + re.escape(self.AUTOEXEC_END) + r"[ \t]*\r?\n?", re.S)
+        # Older blocks do not indicate whether the preceding newline belonged to the user.
+        begin = re.escape(self.AUTOEXEC_BEGIN)
+        joined = r"\n" + begin + re.escape(self.AUTOEXEC_JOIN)
+        pat = re.compile(f"(?:{joined}|{begin}).*?" + re.escape(self.AUTOEXEC_END) + r"[ \t]*\r?\n?", re.S)
         return pat.sub("", text)
 
     def _autoexec_block(self) -> str:
@@ -1370,7 +1371,7 @@ class SkinApplier:
         clean = self._strip_autoexec_block(old)
         block = self._autoexec_block()
         if block and clean and not clean.endswith("\n"):
-            clean += "\n"
+            block = "\n" + block.replace(self.AUTOEXEC_BEGIN, self.AUTOEXEC_BEGIN + self.AUTOEXEC_JOIN, 1)
         new = clean + block
         if new == old:
             return
@@ -1404,11 +1405,38 @@ class SkinApplier:
 
     STAGES = (("scan", 6), ("build", 22), ("resources", 34), ("extras", 12), ("write", 18), ("register", 8))
 
+    @contextmanager
+    def _registration_transaction(self, *, restoring=False):
+        """Keep small registration files consistent with the previously published archive."""
+        monitored = [self.gameinfo.branch_path, self.autoexec_path]
+        if self.gameinfo.sign or restoring:
+            monitored.append(self.gameinfo.signatures.path)
+        before = {p: p.read_bytes() if p.exists() else None for p in monitored}
+        try:
+            yield
+        except Exception:
+            for path, original in before.items():
+                try:
+                    if original is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.is_file() or path.read_bytes() != original:
+                        atomic_write(path, original)
+                except OSError:
+                    log.exception("Could not roll back %s", path.name)
+            raise
+
     def commit(self, progress_callback=None) -> bool:
         # A startup repair and a manual Apply can otherwise use the same
         # temporary output and mutate each other's list of replacements.
         with self._build_lock:
-            return self._commit(progress_callback)
+            try:
+                return self._commit(progress_callback)
+            finally:
+                # The report contains paths/counts. Generated assets belong to this build only.
+                self._generated_colors.clear()
+                self._generated_sounds.clear()
+                self._kinetic_models.clear()
+                self._final_sources = []
 
     def _commit(self, progress_callback=None) -> bool:
         """
@@ -1453,6 +1481,7 @@ class SkinApplier:
                     builder.add_data(text.encode("utf-8"), path)
             else:
                 self.last_report["items_game"] = "not needed"      # light mod: only swapped files, no items_game copy
+            del items_text, extra_scripts
             stage("build", 1, f"{len(self.last_report.get('overrides', []))} item(s)")
 
             stock = self._stock_files()
@@ -1521,21 +1550,22 @@ class SkinApplier:
                 stage("register", 0, "Registering in gameinfo")
                 # The previous archive stays live until both registration and
                 # autoexec succeed. A locked target must not leave new settings behind.
-                monitored = (self.gameinfo.branch_path, self.autoexec_path)
-                before = {p: p.read_bytes() if p.exists() else None for p in monitored}
-                try:
+                off = Path(str(pak) + ".off")
+                if pak.exists() and off.exists():
+                    raise OSError("Both enabled and paused archives exist. Restore before applying.")
+                with self._registration_transaction():
                     if not self.gameinfo.inject_vpk():
                         raise OSError("Could not register gameinfo_branchspecific.gi")
                     self.write_autoexec()
-                    os.replace(staged, pak)
-                except Exception:
-                    for p, original in before.items():
-                        if original is None:
-                            p.unlink(missing_ok=True)
-                        elif not p.is_file() or p.read_bytes() != original:
-                            GameInfoManager._write(p, original.decode("latin1"))
-                    raise
-            Path(str(pak) + ".off").unlink(missing_ok=True)
+                    resumed = off.exists()
+                    if resumed:
+                        off.rename(pak)
+                    try:
+                        os.replace(staged, pak)
+                    except OSError:
+                        if resumed:
+                            pak.rename(off)
+                        raise
             # cursors are loose files: they are written over the game's own cursor folder, with
             # every original backed up, and go back when the pack is taken off (cursors.py)
             try:
@@ -1567,8 +1597,8 @@ class SkinApplier:
             if self.river_color_builder.color:
                 self.last_report["river"] = self.river_color_builder.color
             try:
-                (CACHE_DIR / "last_build_report.json").write_text(
-                    json.dumps(self.last_report, indent=2, default=str), encoding="utf-8")
+                atomic_write(CACHE_DIR / "last_build_report.json",
+                             json.dumps(self.last_report, indent=2, default=str).encode("utf-8"))
             except OSError:
                 pass
             problems = [r for r in self.last_report.get("overrides", []) if r.get("error")]
@@ -1642,17 +1672,21 @@ class SkinApplier:
     def restore(self) -> bool:
         with self._build_lock:
             try:
-                if not self.gameinfo.remove_vpk():
-                    return False
-                self.remove_autoexec_block()
-                self.cursors.restore()
-                self.pak_path.unlink(missing_ok=True)
-                Path(str(self.pak_path) + ".off").unlink(missing_ok=True)
-                if self.mod_dir.exists() and not any(self.mod_dir.iterdir()):
-                    self.mod_dir.rmdir()
+                with self._registration_transaction(restoring=True):
+                    if not self.gameinfo.remove_vpk():
+                        raise OSError("Could not unregister the mod")
+                    self.remove_autoexec_block()
+                    self.cursors.restore()
+                    Path(str(self.pak_path) + ".off").unlink(missing_ok=True)
+                    self.pak_path.unlink(missing_ok=True)
             except (OSError, ValueError) as exc:
                 log.error("Restore failed: %s", exc)
                 return False
+            try:
+                if self.mod_dir.exists() and not any(self.mod_dir.iterdir()):
+                    self.mod_dir.rmdir()
+            except OSError as exc:
+                log.warning("Cannot remove the empty mod directory: %s", exc)
             self.config.pop("applied_sig", None)
             self.active_overrides.clear()
             self.active_styles.clear()
