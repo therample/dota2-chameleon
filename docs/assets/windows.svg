@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="44" viewBox="0 0 172 44" role="img" aria-labelledby="title">
+  <title id="title">Windows x64</title>
+  <style>
+    @keyframes arrow { 0%,64%,100% { transform:translateY(0) } 74% { transform:translateY(-2px) } 84% { transform:translateY(1.7px) } }
+    @keyframes shine { 0%,60% { transform:translateX(-104px) } 97%,100% { transform:translateX(206px) } }
+    .light {transform:translateX(-104px)}
+    @media (prefers-reduced-motion:no-preference) {
+      .arrow {animation:arrow 4.5s ease-in-out infinite}
+      .light {animation:shine 4.5s ease-in-out infinite}
+    }
+  </style>
+  <defs>
+    <linearGradient id="face" x2=".2" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d9d9d9"/>
+    </linearGradient>
+    <linearGradient id="flash">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect x=".75" y=".75" width="170.5" height="42.5" rx="11"/></clipPath>
+  </defs>
+  <rect x=".5" y=".5" width="171" height="43" rx="11.5" fill="url(#face)" stroke="#a3a3a3"/>
+  <g clip-path="url(#frame)">
+    <path d="M22 0H82L60 44H0Z" fill="url(#flash)" class="light"/>
+  </g>
+  <g stroke="#111" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path class="arrow" d="M26 12.5V25m-5.2-5.2 5.2 5.2 5.2-5.2"/>
+    <path d="M17 25v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>
+  </g>
+  <path d="M47 12v20" stroke="#111" stroke-opacity=".19"/>
+  <text x="109" y="27.5" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="15.5" text-anchor="middle" fill="#121212">Windows x64</text>
+</svg>
