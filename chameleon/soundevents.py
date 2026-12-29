@@ -1,15 +1,14 @@
-"""Build a stock sound bank and transplant the selected announcer's response rules.
+"""Resolve the selected item's native voice and handle direct calls to stock events.
 
-Dota's talker chooses a line by gameplay conditions, including team, hero, cooldowns
-and follow-ups. Keep those conditions and the native sound events together. Stock
-event aliases cover direct calls and installations without readable talker rules.
-Only scripts are written. The voice files already exist in the mounted game VPKs.
+The loadout selects the original speaker, event bank and talker. Read both speakers'
+rules to match equivalent calls, leaving the rules and speaker identities intact.
+The stock bank keeps its own event names, including calls a pack does not cover.
 """
 import logging
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
-from .kv3bin import (KV3Block, KV3Error, Node, kv3_read, kv3_write, resource_data,
+from .kv3bin import (KV3Block, KV3Error, Node, kv3_read, kv3_write, num_of, resource_data,
                      resource_replace, detached)
 
 log = logging.getLogger("Chameleon")
@@ -41,18 +40,8 @@ _DIRECT_FAMILIES = {
 }
 
 
-def stock_script_for(pack_script: str) -> Tuple[str, bool]:
-    """The stock script path a pack script belongs to, and whether that is certain."""
-    low = pack_script.lower().rstrip("/").rstrip("\\")
-    base, _, ext = low.rpartition(".")
-    ext = ext or "vsndevts"
-    suffix = "_killing_spree" if base.endswith("_killing_spree") else ""
-    if suffix:
-        base = base[:-len(suffix)]
-    if base.startswith("soundevents/voscripts/game_sounds_vo_announcer"):
-        stock = "soundevents/voscripts/game_sounds_vo_announcer" + suffix
-        return stock + "." + ext, True
-    return ("soundevents/voscripts/game_sounds_vo_announcer" + suffix + "." + ext), bool(suffix)
+class VoicePackError(KV3Error):
+    """The selected speaker cannot play even without the optional stock aliases."""
 
 
 def _stem(script: str) -> str:
@@ -173,7 +162,8 @@ def _files_node(files: List[str], like: Node) -> Node:
     event had, an array in every other case (a merged variant family is always a list)."""
     if len(files) == 1 and like.kind == "string":
         return _string_node(files[0], like)
-    out = Node("array", 8, like.flag)
+    out = Node("array", 10, like.flag)
+    out.element = (6, 0)
     out.items = [_string_node(f) for f in files]
     return out
 
@@ -192,13 +182,8 @@ def _text(node: Node, field: str) -> str:
     return child.s.lower() if child else ""
 
 
-def _routes(rules: KV3Block, stem: str, target: str = ""):
-    """Index SPEAK responses by their gameplay conditions, ignoring only speaker identity.
-
-    The default speaker tests classname alone. A DLC also tests announcer_voice,
-    which may be absent on the default entity. Use one identity requirement per
-    rule, retaining the local class test and all gameplay tests.
-    """
+def _routes(rules: KV3Block, stem: str):
+    """Compare gameplay conditions without rewriting the speaker's own identity tests."""
     identities = set()
     class_name = ""
     for req in _values(rules.root, "m_Requirements"):
@@ -208,8 +193,6 @@ def _routes(rules: KV3Block, stem: str, target: str = ""):
         identities.add(_text(req, "m_name"))
         if key == "classname":
             class_name = req.get("m_name").s
-        if target and key == "classname":
-            req.get("m_matchExpr").s = "npc_dota_hero_" + target
     if not class_name:
         raise KV3Error(f"unrecognised speaker in {stem} rules")
     routes = defaultdict(list)
@@ -220,18 +203,6 @@ def _routes(rules: KV3Block, stem: str, target: str = ""):
         tests = {t.s.lower() for t in _values(rule, "m_Requirements")}
         if not tests.intersection(identities):
             continue
-        if target:
-            requirements = rule.get("m_Requirements")
-            kept = []
-            seen = False
-            for test in requirements.items:
-                if test.s.lower() in identities:
-                    if seen:
-                        continue
-                    test.s = class_name
-                    seen = True
-                kept.append(test)
-            requirements.items = kept
         conditions = frozenset(tests - identities)
         for response in _values(group, "m_responses"):
             if _text(response, "m_type") == "speak":
@@ -241,58 +212,42 @@ def _routes(rules: KV3Block, stem: str, target: str = ""):
     return routes
 
 
-def _restore_start_take(pack, names):
-    """Include the unused horn line as a choice in the existing game-start group."""
-    line = "announcer_dlc_rick_and_morty_game_started_01"
-    if line not in names:
-        return
-    groups = _values(pack.root, "m_ResponseGroups")
-    if any(_text(r, "m_value") == line for g in groups for r in _values(g, "m_responses")):
-        return
-    for group in groups:
-        rule = group.get("m_pEmbeddedRule")
-        if not rule or "isgamestart" not in {t.s.lower() for t in _values(rule, "m_Requirements")}:
-            continue
-        # _02 is a draft response with a follow-up. Use _03, a plain horn response.
-        responses = _values(group, "m_responses")
-        for response in responses:
-            if (_text(response, "m_value") == "announcer_dlc_rick_and_morty_game_started_03"
-                    and _text(response, "m_type") == "speak" and len(response.members) == 2):
-                take = detached(response, pack)
-                take.get("m_value").s = line
-                responses.append(take)
-                return
+def _missing_takes(routes, names):
+    """Only reuse a sibling take allowed in every context of the missing response."""
+    options = {}
+    for group in routes.values():
+        for missing in set(group) - names:
+            family = _variant_less(missing)
+            if family == missing or "count_" in family or "missing_lane" in family:
+                continue
+            matches = {n for n in group if n in names and _variant_less(n) == family}
+            options.setdefault(missing, matches).intersection_update(matches)
+    return {name: min(choices) for name, choices in sorted(options.items()) if choices}
 
 
-def _voice_rules(stock_data, pack_data, stock_stem, pack_stem, names):
+def _voice_aliases(stock_data, pack_data, stock_stem, pack_stem, names):
     stock = kv3_read(resource_data(stock_data))
     pack = kv3_read(resource_data(pack_data))
     default = _routes(stock, stock_stem)
-    _restore_start_take(pack, names)
-    # Some shipped rules point at removed takes. Keep timing and team conditions
-    # but use a surviving take of the very same line instead of a dead reference.
-    families = {}
-    for name in sorted(names):
-        families.setdefault(_variant_less(name), name)
-    for group in _values(pack.root, "m_ResponseGroups"):
-        for response in _values(group, "m_responses"):
-            name = _text(response, "m_value")
-            if _text(response, "m_type") == "speak" and name not in names:
-                replacement = families.get(_variant_less(name))
-                if replacement:
-                    response.get("m_value").s = replacement
-    selected = _routes(pack, pack_stem, stock_stem)
+    selected = _routes(pack, pack_stem)
     referenced = {event for group in selected.values() for event in group}
     if not referenced.intersection(names):
         raise KV3Error("the pack rules refer to a different bank")
+    # Keep the extra Rick and Morty horn take confined to the start of the match.
+    horn = "announcer_dlc_rick_and_morty_game_started_01"
+    if horn in names and horn not in referenced:
+        for conditions, responses in selected.items():
+            if "isgamestart" in conditions and "announcer_dlc_rick_and_morty_game_started_03" in responses:
+                responses.append(horn)
+    repairs = _missing_takes(selected, names)
     aliases = defaultdict(dict)
     for conditions, targets in default.items():
         for event in targets:
             for name in selected.get(conditions, ()):
+                name = repairs.get(name, name)
                 if name in names:
                     aliases[event][name] = None
-    rebuilt = resource_replace(pack_data, "DATA", 0, kv3_write(pack))
-    return rebuilt, aliases, len(referenced.intersection(names))
+    return aliases, len(referenced.intersection(names)), repairs
 
 
 def _extra_takes(events, paths):
@@ -322,26 +277,29 @@ def _extra_takes(events, paths):
         if value.kind == "array" and any(v.kind != "string" for v in value.items):
             continue
         ev.set("vsnd_files", _files_node(_vsnd_files(ev) + [path], value))
-        ev.members = [(k, v) for k, v in ev.members if k != "vsnd_duration"]
         added += 1
     return added
 
 
-def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, stock_script: str,
-                      *, index=None, rules_out=None
-                      ) -> Tuple[bytes, Dict[str, int]]:
-    """
-    Preserve the pack's native events and append aliases for direct stock game calls.
-    Return the rebuilt bank and coverage counts. Publish the matching rules to
-    rules_out only when both resources have been successfully serialized.
-    """
-    stock = kv3_read(resource_data(stock_bytes))
-    pack = kv3_read(resource_data(pack_bytes))
-    stock_events = _events(stock)
-    pack_events = _events(pack)
-    stock_prefix = _stem(stock_script)
+def build_pack_script(stock_bytes: Optional[bytes], pack_bytes: bytes, pack_script: str, stock_script: str,
+                      *, index=None, native_out=None) -> Tuple[Optional[bytes], Dict[str, int]]:
+    """Validate the native speaker first, then redirect compatible stock calls if available."""
     pack_prefix = _stem(pack_script)
-    extra = _extra_takes(pack_events, index.recordings(pack_prefix)) if index is not None else 0
+    try:
+        pack = kv3_read(resource_data(pack_bytes))
+        available = set(index.recordings(pack_prefix)) if index is not None else None
+        pack_events = [(n, ev) for n, ev in _events(pack)
+                       if any(f and (available is None or f.lower() in available) for f in _vsnd_files(ev))]
+    except Exception as exc:
+        raise VoicePackError(f"Unreadable voice bank for {pack_prefix}") from exc
+    if not pack_events:
+        raise VoicePackError(f"No matching recordings for {pack_prefix}")
+    if not stock_bytes:
+        return None, {}
+
+    stock = kv3_read(resource_data(stock_bytes))
+    stock_events = _events(stock)
+    stock_prefix = _stem(stock_script)
     word = _pack_word(pack_script)
     pack_prefixes = [p for p in (pack_prefix,
                                  pack_prefix.rsplit("_killing_spree", 1)[0],
@@ -349,20 +307,30 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
     shared = ["announcer_killing_spree", "announcer_megakills", "announcer_mega_kills",
               "announcer_killstreak", "announcer", word]
 
-    # Keep native names (including non-standard, event-specific lines) alongside aliases.
-    native_rules = None
     routes = {}
     routed = 0
-    if index is not None and rules_out is not None:
+    repairs = {}
+    if index is not None:
         stock_rules = index.script(rules_path(stock_script))
         pack_rules = index.script(rules_path(pack_script))
         if stock_rules and pack_rules:
             try:
-                native_rules, routes, routed = _voice_rules(
+                routes, routed, repairs = _voice_aliases(
                     stock_rules, pack_rules, stock_prefix, pack_prefix,
                     {n.lower() for n, _ in pack_events})
             except Exception as exc:
                 log.warning("Using event aliases without %s response rules: %s", pack_prefix, exc)
+
+    # A few shipped response rules still request deleted takes. Supply only those
+    # missing names in the original speaker's bank. Never change its talker.
+    repaired = None
+    if repairs and native_out is not None:
+        native = {n.lower(): ev for n, ev in pack.root.members}
+        additions = [(n, native[other]) for n, other in repairs.items() if n not in native]
+        if additions:
+            pack.root.members.extend(additions)
+            repaired = resource_replace(pack_bytes, "DATA", 0, kv3_write(pack, keep_v5=True))
+    extra = _extra_takes(pack_events, sorted(available)) if available else 0
 
     # the pack's events, indexed every way a stock event can be looked up
     by_name: Dict[str, Node] = {}
@@ -429,7 +397,7 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
                     have.add(plow)
         return out
 
-    members: List[Tuple[str, Node]] = []
+    replacements: Dict[str, Node] = {}
     for name, ev in stock_events:
         low = name.lower()
         line = low[len(stock_prefix) + 1:] if low.startswith(stock_prefix + "_") else low
@@ -463,7 +431,7 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
             twin = by_name.get(pack_prefix + "_" + line)
             if twin is not None:
                 picks = [(pack_prefix + "_" + line, twin)]     # an exact pack twin of the name
-        if not picks and not native_rules:
+        if not picks and not routes:
             # the core match: the stock's line (its variant suffix kept when the stock numbers
             # the family, taken off when it does not) inside the pack's own line. Two tokens, or
             # one long one, so nothing generic can pass for a line.
@@ -478,41 +446,37 @@ def build_pack_script(stock_bytes: bytes, pack_bytes: bytes, pack_script: str, s
                     if len(picks) > 1:
                         stats["merged"] += 1
         if not picks:
-            continue                                       # the pack has no voice for this line
+            continue
         if low not in routes:
             picks = takes_of(picks)
 
         files: List[str] = []
         for _, pe in picks:
             files += _vsnd_files(pe)
-        files = list(dict.fromkeys(files))
+        files = list(dict.fromkeys(f.lower() for f in files if available is None or f.lower() in available))
         if not files:
             continue
-        node = detached(picks[0][1], pack)
-        node_members = []
-        for k, v in node.members:
-            if k == "vsnd_files":
-                node_members.append((k, _files_node(files, v)))
-            elif k == "vsnd_duration":
-                own = _vsnd_files(picks[0][1])
-                if len(files) == len(own):                 # one source event: its duration holds
-                    node_members.append((k, v))
-                # a merged family's duration would be one file's: leave it out (the D2PFX mods
-                # ship without vsnd_duration at all, and the game plays them fine)
-            else:
-                node_members.append((k, v))
-        node.members = node_members
-        members.append((name, node))
-        stats["kept"] += 1
+        # Dota's VO switch has a duration even for lists of variants. Retain the
+        # stock event type and use the longest selected take for the time window.
+        node = detached(ev, stock)
+        value = node.get("vsnd_files")
+        if value is None:
+            continue
+        node.set("vsnd_files", _files_node(files, value))
+        durations = [d for _, pe in picks if (d := pe.get("vsnd_duration")) is not None]
+        if durations:
+            longest = max(durations, key=lambda d: num_of(pack, d) or 0)
+            node.set("vsnd_duration", detached(longest, pack))
+        replacements[name] = node
 
-    if not members and not native_rules:
+    if not replacements:
         raise KV3Error("no stock event matched any event of the pack")
-    # Keep each native event intact, including duration, type, variants and pitch.
-    stock.root.members = [(name, detached(ev, pack)) for name, ev in pack_events]
-    stock.root.members.extend((name, ev) for name, ev in members if name.lower() not in by_name)
-    result = resource_replace(stock_bytes, "DATA", 0, kv3_write(stock))
-    if native_rules:
-        rules_out[rules_path(stock_script)] = native_rules
+    stats["kept"] = len(replacements)
+    stock.root.members = [(name, replacements.get(name, event)) for name, event in stock_events]
+    result = resource_replace(stock_bytes, "DATA", 0, kv3_write(stock, keep_v5=True))
+    if repaired is not None:
+        native_out[pack_script.removesuffix("_c") + "_c"] = repaired
+        stats["repaired"] = len(additions)
     return result, stats
 
 

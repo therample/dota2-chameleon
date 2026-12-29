@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from .deps import BaseIndex, walk
 from .itemdef import *
 from .itemdef import merge_asset_modifiers
-from .kv import kv_base, kv_set_unique
 from .vpk_io import *
 from .kv import *
 from .slots import *
@@ -21,7 +20,7 @@ from . import kinetic as kinetic_mod
 from . import couriers as courier_mod
 from .prismatic import RECOLOR_SETS, hero_sets
 from .cursors import CursorPackInstaller
-from .selection import exclusive_categories, restore_selection
+from .selection import VOICE_SLOTS, exclusive_categories, restore_selection
 # ==============================================================================
 # SKIN APPLIER
 # ==============================================================================
@@ -522,9 +521,8 @@ class SkinApplier:
 
     CURSOR_EXTS = (".cur", ".ani", ".bmp")
 
-    def _sound_cursor_swaps(self, cat: str, src: dict, defaults: List[dict]) -> int:
+    def _cursor_effect_swaps(self, cat: str, src: dict) -> int:
         """
-        Announcers and mega-kills use the pack's own events and response rules.
         Cursors: nothing is packed at all - the pack
         is installed as loose files over the game's own cursor folder after the mod pak is
         written (the engine reads its cursors from disk, and a packed copy never wins; see
@@ -534,8 +532,6 @@ class SkinApplier:
         if cat == "cursors":
             self.cursor_pack = _cursor_pack_folder(mods)
             return 0
-        if cat in ("announcers", "mega_kills"):
-            return self._announcer_scripts(cat, mods)
         if cat == "shaders":
             # post-processing: the game draws the map through one material - the chosen one is written over it
             stock = "materials/dev/deferred_post_process.vmat_c"
@@ -556,36 +552,44 @@ class SkinApplier:
             return 0
         return 0
 
-    def _announcer_scripts(self, cat: str, mods: List[dict]) -> int:
-        """Build each channel independently, even when both picks use the same DLC."""
-        scripts = pack_scripts_of(mods)
-        want_killing_spree = (cat == "mega_kills")
-        chosen = [s for s in scripts if s.endswith("_killing_spree.vsndevts") == want_killing_spree]
+    def _prepare_voice(self, cat: str, src: dict) -> str:
+        """Bind one native speaker to the slot. Stock event aliases are optional."""
+        vis = src.get("visuals") or {}
+        if not isinstance(vis, dict):
+            return f"Invalid voice modifiers for {VOICE_SLOTS[cat]}"
+        speakers = [v for k, v in vis.items() if is_modifier_key(k) and isinstance(v, dict)
+                    and str(v.get("type", "")).lower() == "announcer"]
+        scripts = pack_scripts_of(speakers)
+        spree = cat == "mega_kills"
+        if len(speakers) != 1 or len(scripts) != 1 or scripts[0].endswith("_killing_spree.vsndevts") != spree:
+            return f"Missing or ambiguous voice modifier for {VOICE_SLOTS[cat]}"
+        script = scripts[0]
+        stem = soundevents._stem(script)
+        asset = "npc_dota_hero_" + stem
+        if speakers[0].get("asset") and str(speakers[0]["asset"]).strip().lower() != asset:
+            return f"Voice and sound bank do not match for {stem}"
         idx = self._sound_index()
-        n = 0
-        for script in chosen:
-            stock = soundevents.STOCK_KILLING_SPREE if want_killing_spree else soundevents.STOCK_ANNOUNCER
-            stock_c = stock if stock.endswith("_c") else stock + "_c"
-            pack_c = script if script.endswith("_c") else script + "_c"
-            stock_bytes = idx.script(stock_c)
-            pack_bytes = idx.script(pack_c)
-            if not stock_bytes or not pack_bytes:
-                if not pack_bytes:
-                    log.warning("pack script %s not found in the game files", pack_c)
-                continue                     # nothing to build from: leave the sounds alone
-            try:
-                new_script, st = soundevents.build_pack_script(
-                    stock_bytes, pack_bytes, script, stock, index=idx, rules_out=self._generated_sounds)
-            except Exception as ex:
-                log.warning("announcer script %s not rebuilt: %s", script, ex)
-                continue
-            self._generated_sounds[stock_c] = new_script
-            self._voice_stats[cat] = dict(st, script=script)
-            n = st["routed"] or st["kept"]
-            log.info("%s: %d native events, %d referenced in response rules, %d stock aliases",
-                     script, st["pack"], st["routed"], st["kept"])
-            break
-        return n
+        pack_bytes = idx.script(script)
+        if not pack_bytes:
+            return f"Missing voice bank for {stem}. The default voice was kept."
+        stock = soundevents.STOCK_KILLING_SPREE if spree else soundevents.STOCK_ANNOUNCER
+        try:
+            bank, stats = soundevents.build_pack_script(idx.script(stock), pack_bytes, script, stock,
+                                                       index=idx, native_out=self._generated_sounds)
+        except soundevents.VoicePackError as ex:
+            return f"{ex}. The default voice was kept."
+        except Exception as ex:
+            log.warning("Using the native voice alone for %s: %s", script, ex)
+        else:
+            if bank:
+                self._generated_sounds[stock] = bank
+                self._voice_stats[cat] = dict(stats, script=script, speaker=asset)
+
+        # The announcer modifier selects the in-match speaker. The other modifiers
+        # only preview the pack in the loadout. Keep both, with Valve's key order.
+        src["item_slot"] = VOICE_SLOTS[cat]
+        speakers[0].update(asset=asset, modifier=script)
+        return ""
 
     def _gem_own_folders(self, short: str, sets: List[str], items: dict, prefabs: dict) -> List[str]:
         """Particle folders of the hero's items that must follow its gem colour as the arcana's own:
@@ -983,39 +987,33 @@ class SkinApplier:
                     # The event item is a tool. Only its two particle modifiers belong to the TP slot.
                     own = {"prefab": "teleport_effect", "item_slot": "teleport_effect"}
                     src = dict(own, player_loadout="1", item_class="dota_item_wearable", visuals=pair)
-                ids = find_default_ids(items, resolve_prefabs(own, prefabs), prefabs, defaults_cache)
                 mode = self.config.get("default_mode", "auto")
                 notes: List[str] = []
+                voice_slot = VOICE_SLOTS.get(cat)
+                if voice_slot:
+                    error = self._prepare_voice(cat, src)
+                    if error:
+                        report.append({"key": key, "item": item_name, "error": error})
+                        continue
                 slot_name = str(src.get("item_slot") or own.get("item_slot") or "").strip().lower()
                 ownerless = slot_name in OWNERLESS_SLOTS
-                if ownerless:
-                    # a slot with no free item of its own (the multikill banner): the default search
-                    # may land on an unrelated entry, so only an entry of THIS slot counts
-                    ids = [i for i in ids if str(resolve_prefabs(items[i], prefabs).get("item_slot", "")).strip().lower() == slot_name]
+                # Both voices share prefab "announcer". Match only this channel,
+                # even if its default is absent or the other channel was just built.
+                lookup = {"item_slot": slot_name} if voice_slot or ownerless else resolve_prefabs(own, prefabs)
+                ids = find_default_ids(items, lookup, prefabs, defaults_cache)
                 if cat == "couriers":
                     self._courier_swaps([resolve_prefabs(items[i], prefabs) for i in ids], src)
                 ring_swapped = False
-                if cat in ("emblems", "announcers", "mega_kills") or (cat in ("cursors", "shaders") and mode != "create"):
-                    n_sw = self._sound_cursor_swaps(cat, src, [items[i] for i in ids])
+                if voice_slot:
+                    extra_info["voice_source"] = "item"
+                    if cat not in self._voice_stats:
+                        notes.append("Using the item's native voice. Direct stock calls keep their original audio.")
+                elif cat == "emblems" or (cat in ("cursors", "shaders") and mode != "create"):
+                    n_sw = self._cursor_effect_swaps(cat, src)
                     if cat == "emblems" and n_sw:
                         ring_swapped = True
                         self._ring_swapped = True
-                    if cat in ("announcers", "mega_kills"):
-                        if n_sw:
-                            stats = self._voice_stats[cat]
-                            notes.append(f"{stats['pack']} native events, {stats['routed']} referenced by "
-                                         f"response rules, {stats['kept']} stock aliases, {stats['extra']} extra takes")
-                            # The stock speaker already plays this bank. Equipping the DLC
-                            # modifier as well can load a second speaker and duplicate events.
-                            record(key, item_name, ids, {}, extra={"note": "; ".join(notes),
-                                                                 "voice_source": "stock_bank"})
-                            continue
-                        else:
-                            # a chosen voice that replaced nothing must be SAID, not left to wonder
-                            # about: the pack's script was not found, or nothing matched it
-                            notes.append("WARNING: the pack's voice could not be put in place "
-                                         "(its script was not found in the game files, or matched nothing)")
-                    elif n_sw:
+                    if n_sw:
                         notes.append(f"{n_sw} game file(s) swapped (the cursor / effect files themselves)")
                 if ring_swapped:
                     # The emblem's aura IS the selection ring now: that ring is drawn for the
@@ -1219,6 +1217,8 @@ class SkinApplier:
         base = {"name": f"Default {slot or prefab}", "prefab": prefab, "baseitem": "1"}
         if slot:
             base["item_slot"] = slot
+        if slot in VOICE_SLOTS.values():
+            base["player_loadout"] = "1"
         items[new_id] = build_override(base, src, hero_scoped=False)
         return new_id
 
