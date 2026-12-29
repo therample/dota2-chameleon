@@ -16,7 +16,7 @@ from chameleon import soundevents as sound
 from chameleon.applier import SkinApplier
 from chameleon.database import SkinDatabase
 from chameleon.iconsrc import IconSource, candidates_from_inventory_path, choose_icon_path, attribute_icons, missing_item_art
-from chameleon.preview import compiled
+from chameleon.preview import compiled, extract_audio
 from chameleon.kv3bin import Node, kv3_read, resource_data
 from chameleon.slots import DynamicSlotResolver
 from chameleon.vpk_io import VPKReader, VPKBuilder
@@ -107,6 +107,11 @@ class CatalogTests(unittest.TestCase):
 
 
 class VoiceTests(unittest.TestCase):
+    def test_stream_offset_wins_over_false_tags_inside_mp3_frames(self):
+        body = b"\xff\xfb\x90\xc4" + bytes(54) + b"ID3" + bytes(205) + b"OggS" + bytes(42)
+        header = (32).to_bytes(4, "little") + b"\x0c\x00" + bytes(26)
+        self.assertEqual(extract_audio(header + body), ("audio/mpeg", body))
+
     def test_compiled_path_is_not_suffixed_twice(self):
         self.assertEqual(compiled("SOUNDS/VO/test.vsnd_c"), ["sounds/vo/test.vsnd_c", "sounds/vo/test.vsnd"])
 

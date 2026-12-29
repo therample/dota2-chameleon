@@ -103,9 +103,20 @@ def _all_strings(node, out=None):
 
 
 def extract_audio(data: bytes) -> Optional[Tuple[str, bytes]]:
-    """Valve .vsnd_c keeps the encoded audio (mp3 / wav / ogg) inside; find its signature."""
+    """Prefer the compiled resource's stream offset over scanning compressed audio for tags."""
     if not data:
         return None
+    # Source 2 resources store the size of their structured data in the first
+    # word. Bytes spelling ID3 or OggS can occur well inside an MP3 frame.
+    if data[4:6] == b"\x0c\x00":
+        start = int.from_bytes(data[:4], "little")
+        if 16 <= start <= len(data) - 4:
+            header = data[start:start + 4]
+            if header.startswith(b"ID3") or (header[0] == 0xFF and (header[1] & 0xE0) == 0xE0):
+                return "audio/mpeg", data[start:start + MAX_BYTES]
+            if header in (b"OggS", b"fLaC") or (header == b"RIFF" and data[start + 8:start + 12] == b"WAVE"):
+                mime = {b"OggS": "audio/ogg", b"fLaC": "audio/flac", b"RIFF": "audio/wav"}[header]
+                return mime, data[start:start + MAX_BYTES]
     for sig, mime in ((b"OggS", "audio/ogg"), (b"ID3", "audio/mpeg")):
         i = data.find(sig)
         if i >= 0:
