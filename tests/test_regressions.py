@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,10 +17,11 @@ from chameleon import soundevents as sound
 from chameleon.applier import SkinApplier
 from chameleon.database import SkinDatabase
 from chameleon.iconsrc import IconSource, candidates_from_inventory_path, choose_icon_path, attribute_icons, missing_item_art
+from chameleon.itemdef import is_modifier_key
 from chameleon.kv import KeyValueParser
 from chameleon.models import SkinItem
 from chameleon.preview import compiled, extract_audio
-from chameleon.kv3bin import Node, kv3_read, kv3_write, resource_data
+from chameleon.kv3bin import KV3Block, Node, kv3_read, kv3_write, num_of, resource_data
 from chameleon.slots import DynamicSlotResolver
 from chameleon.vpk_io import VPKReader, VPKBuilder
 
@@ -106,6 +108,21 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(flags.count("--disable-gpu"), 1)
             self.assertIn("OtherFeature", flags)
             self.assertEqual(flags.count("CalculateNativeWinOcclusion"), 1)
+
+
+def _voice_bank(prefix, lines):
+    root = Node("object", 9)
+    for name, length in lines:
+        event = Node("object", 9)
+        event.set("type", sound._string_node("dota_update_vo_switch"))
+        event.set("vsnd_files", sound._string_node(f"sounds/vo/{prefix}/{name}.vsnd"))
+        seconds = Node("number", 5)
+        seconds.raw = struct.pack("<d", length)
+        event.set("vsnd_duration", seconds)
+        root.set(prefix + "_" + name, event)
+    kv = KV3Block(5, bytes(16), [], [], root, [], b"", 1, {}, b"", b"", [], [])
+    data = kv3_write(kv, keep_v5=True)
+    return struct.pack("<IHHII4sII", 28 + len(data), 12, 0, 8, 1, b"DATA", 8, len(data)) + data
 
 
 class LoadoutTests(unittest.TestCase):
@@ -208,6 +225,91 @@ class LoadoutTests(unittest.TestCase):
                 self.assertEqual(result["1"]["image_inventory"], icon)
                 self.assertEqual(result["2"], items["2"])
 
+    def test_voice_channels_do_not_share_a_default_or_duplicate_a_speaker(self):
+        items = {
+            "1": {"name": "Default Announcer", "baseitem": "1", "player_loadout": "1", "prefab": "announcer",
+                  "item_slot": "announcer", "image_inventory": "econ/base"},
+            "2": {"name": "Voice", "prefab": "announcer", "item_slot": "mega_kills", "image_inventory": "econ/voice",
+                  "item_name": "#voice", "visuals": {
+                      "asset_modifier0": {"type": "announcer", "modifier": "announcer_dlc_sample_killing_spree"},
+                      "asset_modifier1": {"type": "announcer_preview", "asset": "a"},
+                      "asset_modifier2": {"type": "announcer_preview", "asset": "b"}}},
+        }
+        voice = SkinItem(2, "Voice", prefab="announcer")
+        self.db.items[voice.name] = voice
+        self.db.categories["mega_kills"] = {voice.name: voice}
+        self.assertTrue(self.ap.apply_mega_kills(voice.name))
+        stem = "announcer_dlc_sample_killing_spree"
+        script = f"soundevents/voscripts/game_sounds_vo_{stem}.vsndevts"
+        events = [("announcer_kill_double_01", 2.0)]
+        pack = _voice_bank(stem, events)
+        stock = _voice_bank("announcer_killing_spree", events)
+        recordings = [f"sounds/vo/{stem}/announcer_kill_double_01.vsnd"]
+        for original in (stock, None, b"damaged stock bank"):
+            scripts = {script: pack, sound.STOCK_KILLING_SPREE: original}
+            with (self.subTest(original=original is stock),
+                  patch.object(sound.SoundEventIndex, "script", side_effect=scripts.get),
+                  patch.object(sound.SoundEventIndex, "recordings", return_value=recordings)):
+                result = self.build(items)
+                self.assertEqual(result["1"], items["1"])
+                self.assertEqual(result["2"], items["2"])
+                row, = self.ap.last_report["overrides"]
+                target, = row["targets"]
+                new = result[target]
+                self.assertEqual((new["baseitem"], new["player_loadout"], new["item_slot"]), ("1", "1", "mega_kills"))
+                self.assertEqual((new["item_name"], new["image_inventory"]), ("#voice", "econ/voice"))
+                mods = list(new["visuals"].values())
+                self.assertEqual([m["asset"] for m in mods if m["type"] == "announcer_preview"], ["a", "b"])
+                self.assertEqual([m for m in mods if m["type"] == "announcer"],
+                                 [{"type": "announcer", "asset": "npc_dota_hero_" + stem, "modifier": script}])
+                self.assertEqual(row["voice_source"], "item")
+                self.assertEqual(sound.STOCK_KILLING_SPREE in self.archive.files, original is stock)
+                self.assertNotIn(sound.STOCK_ANNOUNCER, self.archive.files)
+                self.assertFalse(any(f.endswith(".vrr_c") for f in self.archive.files))
+
+    def test_unplayable_native_bank_keeps_stock_even_without_stock_aliases(self):
+        stem = "announcer_dlc_sample"
+        script = f"soundevents/voscripts/game_sounds_vo_{stem}.vsndevts"
+        stock = _voice_bank("announcer", [("announcer_battle_begin_01", 1.0)])
+        pack = _voice_bank(stem, [("game_started_01", 2.0)])
+        for original in (stock, None):
+            for native in (b"damaged pack", pack):
+                scripts = {script: native, sound.STOCK_ANNOUNCER: original}
+                source = {"visuals": {"asset_modifier": {"type": "announcer", "modifier": stem}}}
+                with (self.subTest(has_stock=bool(original), valid_bank=native is pack),
+                      patch.object(sound.SoundEventIndex, "script", side_effect=scripts.get),
+                      patch.object(sound.SoundEventIndex, "recordings", return_value=[f"sounds/vo/{stem}/other.vsnd"])):
+                    error = self.ap._prepare_voice("announcers", source)
+                    self.assertIn("default voice was kept", error)
+                    self.assertNotIn("item_slot", source)
+                    self.assertNotIn("asset", source["visuals"]["asset_modifier"])
+                    self.assertFalse(self.ap._generated_sounds)
+
+    def test_bad_voice_keeps_stock_slot_and_does_not_break_other_picks(self):
+        items = {
+            "1": {"name": "Default Announcer", "baseitem": "1", "player_loadout": "1", "prefab": "announcer",
+                  "item_slot": "announcer", "image_inventory": "econ/stock"},
+            "2": {"name": "Voice", "prefab": "announcer", "item_slot": "announcer", "image_inventory": "econ/dlc"},
+            "3": {"name": "Weather", "prefab": "weather", "item_slot": "weather", "image_inventory": "econ/rain"},
+        }
+        for cat, iid in (("announcers", 2), ("weather", 3)):
+            raw = items[str(iid)]
+            it = SkinItem(iid, raw["name"], prefab=raw["prefab"])
+            self.db.items[it.name] = it
+            self.db.categories[cat] = {it.name: it}
+            self.assertTrue(self.ap.apply_category(cat, it.name))
+        for mod in ({"type": "announcer_preview"}, {"type": "announcer", "modifier": "announcer_dlc_missing"},
+                    {"type": "announcer", "modifier": "announcer_dlc_wrong_killing_spree"},
+                    {"type": "announcer", "modifier": "announcer_dlc_a", "asset": "npc_dota_hero_announcer_dlc_b"}):
+            with self.subTest(mod=mod):
+                items["2"]["visuals"] = {"asset_modifier": mod}
+                result = self.build(items)
+                self.assertEqual(result["1"], items["1"])
+                self.assertNotIn(sound.STOCK_ANNOUNCER, self.archive.files)
+                bad, good = self.ap.last_report["overrides"]
+                self.assertIn("error", bad)
+                self.assertEqual(result[good["targets"][0]]["image_inventory"], "econ/rain")
+
     def test_misc_teleport_cannot_replace_the_multikill_banner(self):
         items = {}
         # A new item between the two picks forces the default index to see the promoted banner.
@@ -235,6 +337,12 @@ class VoiceTests(unittest.TestCase):
     def test_compiled_path_is_not_suffixed_twice(self):
         self.assertEqual(compiled("SOUNDS/VO/test.vsnd_c"), ["sounds/vo/test.vsnd_c", "sounds/vo/test.vsnd"])
 
+    def test_missing_voice_takes_cannot_mix_teams_conditions_or_countdowns(self):
+        routes = {"dire": ["dire_01", "dire_02", "dire_03", "radiant_03"],
+                  "other": ["dire_02", "dire_03", "count_pick_5", "count_pick_6"]}
+        self.assertEqual(sound._missing_takes(routes, {"dire_01", "dire_02", "radiant_01", "count_pick_5"}),
+                         {"dire_03": "dire_02"})
+
     def test_extra_recordings_keep_their_context(self):
         ev = Node("object", 9)
         ev.set("vsnd_files", sound._string_node("sounds/vo/pack/dire_top_01.vsnd"))
@@ -243,7 +351,24 @@ class VoiceTests(unittest.TestCase):
                  ("dire_top_01", "dire_top_01_02", "dire_bot_01", "radiant_top_01")]
         self.assertEqual(sound._extra_takes([("test", ev)], paths), 1)
         self.assertEqual(sound._vsnd_files(ev), paths[:2])
-        self.assertIsNone(ev.get("vsnd_duration"))
+        self.assertIsNotNone(ev.get("vsnd_duration"))
+
+    def test_direct_events_keep_unmatched_audio_and_duration_without_talker_files(self):
+        stock = _voice_bank("announcer", [("announcer_battle_begin_01", 1.0), ("announcer_other", 2.0)])
+        pack = _voice_bank("announcer_dlc_example", [("game_started_01", 2.5), ("game_started_02", 4.0)])
+        data, stats = sound.build_pack_script(stock, pack, "announcer_dlc_example", sound.STOCK_ANNOUNCER)
+        result = kv3_read(resource_data(data))
+        self.assertEqual(result.version, 5)
+        self.assertEqual(stats["kept"], 1)
+        self.assertEqual(list(dict(result.root.members)), ["announcer_announcer_battle_begin_01", "announcer_announcer_other"])
+        first = result.root.get("announcer_announcer_battle_begin_01")
+        self.assertEqual(first.get("vsnd_files").element, (6, 0))
+        self.assertEqual(sound._vsnd_files(first), ["sounds/vo/announcer_dlc_example/game_started_01.vsnd",
+                                                   "sounds/vo/announcer_dlc_example/game_started_02.vsnd"])
+        self.assertEqual(num_of(result, first.get("vsnd_duration")), 4.0)
+        other = result.root.get("announcer_announcer_other")
+        self.assertEqual(sound._vsnd_files(other), ["sounds/vo/announcer/announcer_other.vsnd"])
+        self.assertEqual(num_of(result, other.get("vsnd_duration")), 2.0)
 
     def test_streamed_archive_round_trip(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -361,23 +486,49 @@ class InstalledGameTests(unittest.TestCase):
             self.assertEqual(archive.extract_to_bytes(target), original.extract_to_bytes(source))
 
     def test_one_speaker_per_channel_in_actual_archive(self):
-        archive = self._build_archive({
-            category: next(n for n in self.db.categories[category] if "rick and morty" in n.lower())
-            for category in ("announcers", "mega_kills")
-        })
-        self.assertNotIn("scripts/items/items_game.txt", archive.files)
-        channels = set()
-        for bank in (sound.STOCK_ANNOUNCER, sound.STOCK_KILLING_SPREE):
-            events = sound._events(kv3_read(resource_data(archive.extract_to_bytes(bank))))
-            paths = {f for _, event in events for f in sound._vsnd_files(event)}
-            self.assertFalse(paths & channels)
-            channels.update(paths)
-            rules = kv3_read(resource_data(archive.extract_to_bytes(sound.rules_path(bank))))
-            identities = {sound._text(req, "m_name") for req in sound._values(rules.root, "m_Requirements")
-                          if sound._text(req, "m_matchKey") in ("classname", "announcer_voice")}
-            for group in sound._values(rules.root, "m_ResponseGroups"):
-                tests = sound._values(group.get("m_pEmbeddedRule"), "m_Requirements")
-                self.assertEqual(sum(test.s.lower() in identities for test in tests), 1)
+        picks = {"announcers": "Announcer: Meepo", "mega_kills": "Mega-Kills: Rick and Morty"}
+        archive = self._build_archive(picks)
+        raw = archive.extract_to_bytes("scripts/items/items_game.txt")
+        self.assertTrue(raw)
+        items = KeyValueParser(raw.decode()).parse()["items_game"]["items"]
+        index = sound.SoundEventIndex(self.db.vpk_readers)
+        for category, iid, bank, calls in (
+            ("announcers", "11173", sound.STOCK_ANNOUNCER,
+             ["announcer_announcer_battle_begin_01", "announcer_announcer_twr_attack_yr_top"]),
+            ("mega_kills", "586", sound.STOCK_KILLING_SPREE,
+             ["announcer_killing_spree_announcer_1stblood_01", "announcer_killing_spree_announcer_kill_double_01"]),
+        ):
+            picked = self.db.items[picks[category]]
+            target = items[iid]
+            self.assertEqual(target["baseitem"], "1")
+            self.assertEqual(target["player_loadout"], "1")
+            self.assertEqual(target["item_slot"], picked.item_slot)
+            self.assertEqual(target["image_inventory"], picked.icon_path)
+            self.assertEqual(target["item_name"], picked.raw_item_data["item_name"])
+            self.assertEqual(target["visuals"], items[str(picked.item_id)]["visuals"])
+            speaker, = [v for k, v in target["visuals"].items() if is_modifier_key(k) and v["type"] == "announcer"]
+            script = speaker["modifier"]
+            stem = sound._stem(script)
+            self.assertEqual(speaker["asset"], "npc_dota_hero_" + stem)
+            self.assertNotIn(script + "_c", archive.files)
+            self.assertNotIn(sound.rules_path(script), archive.files)
+            self.assertNotIn(sound.rules_path(bank), archive.files)
+            native = kv3_read(resource_data(index.script(script)))
+            native_rules = kv3_read(resource_data(index.script(sound.rules_path(script))))
+            native_refs = {n for group in sound._routes(native_rules, stem).values() for n in group}
+            files = {f.lower() for n, ev in native.root.members if n.lower() in native_refs for f in sound._vsnd_files(ev)}
+            self.assertTrue(files)
+            self.assertFalse(files - set(index.recordings(stem)))
+            direct = kv3_read(resource_data(archive.extract_to_bytes(bank)))
+            for call in calls:
+                event = direct.root.get(call)
+                self.assertGreater(num_of(direct, event.get("vsnd_duration")), 0)
+                takes = sound._vsnd_files(event)
+                self.assertTrue(takes)
+                self.assertLessEqual(set(takes), files)
+                for path in takes:
+                    source = next(r for r in self.db.vpk_readers if path + "_c" in r.files)
+                    self.assertTrue(extract_audio(source.extract_to_bytes(path + "_c")), path)
 
     def test_write_v5_keeps_valve_sound_bank_layout(self):
         index = sound.SoundEventIndex(self.db.vpk_readers)
@@ -408,33 +559,69 @@ class InstalledGameTests(unittest.TestCase):
                     self.assertTrue(all("/" + word + "_team_complete_" in f for f in files))
 
     def test_all_voice_rules_resolve_to_their_own_sound_bank(self):
+        from copy import deepcopy
         applier = SkinApplier(Path(_sandbox.name), self.db)
+        index = applier._sound_index()
         for category, stock in (("announcers", sound.STOCK_ANNOUNCER),
                                 ("mega_kills", sound.STOCK_KILLING_SPREE)):
+            original = kv3_read(resource_data(index.script(stock)))
+            stock_events = dict(original.root.members)
+            rules = kv3_read(resource_data(index.script(sound.rules_path(stock))))
+            routes = sound._routes(rules, sound._stem(stock))
+            refs = {event for group in routes.values() for event in group}
             for item in self.db.categories[category].values():
                 with self.subTest(item=item.name):
                     applier._generated_sounds.clear()
-                    self.assertGreater(applier._sound_cursor_swaps(category, item.raw_item_data, []), 0)
-                    output = applier._generated_sounds
-                    events = sound._events(kv3_read(resource_data(output[stock])))
-                    rules = kv3_read(resource_data(output[sound.rules_path(stock)]))
-                    routes = sound._routes(rules, sound._stem(stock))
-                    refs = {event for group in routes.values() for event in group}
-                    self.assertFalse(refs - {name.lower() for name, _ in events})
+                    source = deepcopy(item.raw_item_data)
+                    self.assertEqual(applier._prepare_voice(category, source), "")
+                    self.assertEqual(source["visuals"], item.raw_item_data["visuals"])
+                    bank = kv3_read(resource_data(applier._generated_sounds[stock]))
+                    events = dict(bank.root.members)
+                    self.assertEqual(list(events), list(stock_events))
+                    self.assertLessEqual(refs, events.keys())
+                    stats = applier._voice_stats[category]
+                    src, = sound.pack_scripts_of(source["visuals"].values())
+                    self.assertEqual(stats["script"], src)
+                    recordings = set(index.recordings(sound._stem(src)))
+                    native = kv3_read(resource_data(index.script(src)))
+                    native_events = {n.lower() for n, _ in native.root.members}
+                    talker = kv3_read(resource_data(index.script(sound.rules_path(src))))
+                    responses = sound._routes(talker, sound._stem(src))
+                    requested = {name for group in responses.values() for name in group}
+                    missing = requested - native_events
+                    if missing:
+                        self.assertEqual(set(applier._generated_sounds), {stock, src + "_c"})
+                        fixed = kv3_read(resource_data(applier._generated_sounds[src + "_c"]))
+                        fixed_events = {n.lower(): sound._vsnd_files(ev) for n, ev in fixed.root.members}
+                        self.assertEqual(set(fixed_events) - native_events, missing)
+                        for group in responses.values():
+                            for name in missing.intersection(group):
+                                self.assertIn(fixed_events[name], [fixed_events[n] for n in group if n in native_events])
+                    else:
+                        self.assertEqual(set(applier._generated_sounds), {stock})
+                    changed = set()
+                    for name, event in events.items():
+                        takes = sound._vsnd_files(event)
+                        if takes == sound._vsnd_files(stock_events[name]):
+                            continue
+                        changed.add(name)
+                        self.assertTrue(takes)
+                        self.assertFalse(set(takes) - recordings, name)
+                        self.assertGreater(num_of(bank, event.get("vsnd_duration")), 0)
+                    self.assertTrue(changed & refs)
+                    self.assertEqual(len(changed), stats["kept"])
                     if "rick and morty" in item.name.lower():
-                        files = {f.lower() for _, ev in events for f in sound._vsnd_files(ev)}
-                        src = applier._voice_stats[category]["script"]
-                        self.assertEqual(files, set(applier._sound_index().recordings(sound._stem(src))))
-                        self.assertGreaterEqual(len(refs), 578 if category == "announcers" else 98)
+                        self.assertGreaterEqual(stats["routed"], 577 if category == "announcers" else 98)
                         if category == "announcers":
-                            horn = sound._stem(src) + "_game_started_01"
-                            self.assertEqual([k for k, v in routes.items() if horn in v],
-                                             [frozenset({"custom", "isgamestart"})])
-                            bank = dict(events)
+                            horn = "sounds/vo/" + sound._stem(src) + "/game_started_01.vsnd"
+                            self.assertEqual([n for n, ev in events.items() if horn in sound._vsnd_files(ev)],
+                                             ["announcer_announcer_battle_begin_01"])
                             for number, lane, count in (("01", "top", 3), ("02", "mid", 3), ("03", "bot", 4)):
-                                takes = sound._vsnd_files(bank["announcer_announcer_missing_lane_" + number])
+                                takes = sound._vsnd_files(events["announcer_announcer_missing_lane_" + number])
                                 self.assertEqual(len(takes), count)
                                 self.assertTrue(all(f"/{lane}_is_missing_" in path for path in takes))
+                        else:
+                            self.assertEqual(changed, set(stock_events))
 
     @unittest.skipUnless(os.environ.get("CHAMELEON_TEST_UI") == "1", "Qt layout check disabled")
     def test_windows_layout_and_navigation(self):
