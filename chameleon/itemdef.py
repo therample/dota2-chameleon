@@ -219,7 +219,9 @@ def find_default_ids(items: dict, source: dict, prefabs: Optional[dict] = None,
     cached entry stay valid because build_override() preserves the default item's identity keys.
     """
     slot = str(source.get("item_slot", "")).strip()
-    prefab_names = set(str(source.get("prefab", "")).split()) - {"default_item", "wearable"}
+    # "misc" covers unrelated slots. A banner promoted to a base item earlier
+    # in this build must never become the default for a seasonal teleport.
+    prefab_names = set(str(source.get("prefab", "")).split()) - {"default_item", "wearable", "misc"}
 
     cands = None
     if _cache is not None:
