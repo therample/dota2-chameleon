@@ -37,7 +37,7 @@ function renderSettings(){
     let rh='';
     (rep.overrides||[]).forEach(o=>{
       const voice=rep.voices?.[String(o.key).split('::')[1]];
-      const note=voice?t('voiceDetails',voice):o.note;
+      const note=[voice?t('voiceDetails',voice):o.note,o.default_icon?t('defaultIconKept'):''].filter(Boolean).join(' · ');
       if(voice&&o.voice_source==='stock_bank'){
         rh+='<div class="rep"><b>'+esc(o.item)+'</b><br><span class="nt">'+esc(note)+'</span></div>';
         return;
