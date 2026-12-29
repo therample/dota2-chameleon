@@ -22,7 +22,8 @@ Game VPKs ──► database.py ──► picks (active_overrides) ──► app
   and restore. A pack whose folder is not on disk is read from the game's own VPKs, and the pack Dota itself
   keeps live (the one equipped in the game, whose own bytes sit over the stock files) is recognised - installing
   another pack over it returns the warning that explains why the chosen one would not show.
-* **soundevents.py** builds replacement event banks and response rules in the mod archive. The selected voice recordings stay in the mounted game VPKs.
+* **itemdef.py** resolves a style's `alternate_icon` against its icon table before flattening the style. **applier.py** writes the inventory image even when a model uses a stock path. Where a declared texture is missing it tries the exact model path, then preserves a working slot icon and records `default_icon` in the report.
+* **applier.py** keeps the selected speaker and its previews on the matching base item. **soundevents.py** reads the original response rules to match equivalent direct calls. Each stock bank keeps its own event names and uses the original audio for unmatched calls. A missing event in a pack can reuse another take of the same line if all its conditions match. The rules and recordings remain in the game VPKs.
 * **prismatic.py** handles colour baking, including d2mm's "arcana as the hero's own look" for Terrorblade and Techies
   (models under the hero's names, the ambient particle with the arcana's own as children, the demon forms
   hung when their items are picked, everything baked). A colour reaches EVERY gem-coloured set of the hero
