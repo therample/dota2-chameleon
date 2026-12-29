@@ -8,8 +8,8 @@ What it gives Chameleon:
   * read a binary KV3 block of versions 1..5 (LZ4, none, and zstd when the 'zstandard' wheel is
     installed) into a tree, change numbers where they lie, and write the block back exactly the
     way it came (KV3Block.encode);
-  * write a whole block anew from a tree (kv3_write) - the layout of versions 2..4, LZ4, which
-    every version reads.
+  * write a whole block anew from a tree (kv3_write), including the two-buffer layout
+    of the game's version 5 sound event banks.
 
 Used by: the announcer / mega-kill event scripts, the menu background layouts (LaCo), and the
 prismatic-gem colour baking (particles + materials).
@@ -945,8 +945,12 @@ def _element_type(t: int) -> int:
 
 
 class _Writer:
-    def __init__(self, kv: KV3Block):
+    def __init__(self, kv: KV3Block, *, v5=False):
         self.kv = kv
+        self.v5 = v5
+        self.object_lengths = bytearray()
+        self.nodes = 1  # root + object members, excluding the array elements
+        self.elements = 0
         self.strings: List[str] = []
         self.ids: Dict[str, int] = {}
         self.l1, self.l2, self.l4, self.l8 = bytearray(), bytearray(), bytearray(), bytearray()
@@ -1005,8 +1009,12 @@ class _Writer:
             self.blobs.append(self.kv.blobs[n.index])
         elif n.kind == "array":
             self.arrays += 1
-            self.write_int(len(n.items))
-            if slot == 10:
+            self.elements += len(n.items)
+            if slot == 24:
+                self.l1.append(len(n.items))
+            else:
+                self.write_int(len(n.items))
+            if slot in (10, 24):
                 if n.element is None:
                     raise KV3Error("kv3: a typed array with no element type")
                 t = _element_type(n.element[0])
@@ -1020,19 +1028,46 @@ class _Writer:
                     self.write(x, st)
         elif n.kind == "object":
             self.objects += 1
-            self.write_int(len(n.members))
+            self.nodes += len(n.members)
+            if self.v5:
+                self.object_lengths += struct.pack("<i", len(n.members))
+            else:
+                self.write_int(len(n.members))
             for name, x in n.members:
                 st = _slot_type(x)
+                if self.v5 and st == 10 and len(x.items) <= 255:
+                    st = 24  # short typed array, e.g. a list of VO variants
                 self.ty(st, x.flag)
                 self.write_int(self.sid(name))
                 self.write(x, st)
 
 
-def kv3_write(kv: KV3Block) -> bytes:
-    """The block written anew from kv.root with the source's format GUID: one buffer, LZ4,
-    the layout of versions 2..4."""
-    version = {0: 2, 1: 2, 2: 2, 3: 3}.get(kv.version, 4)
-    w = _Writer(kv)
+def _write_v5(w: _Writer, text: bytearray) -> bytes:
+    """Write a blob-free v5 block with strings in the first buffer and values in the second."""
+    if w.blobs:
+        raise KV3Error("kv3: writing version 5 blobs is unsupported")
+    first = text + bytes(-len(text) % 4) + struct.pack("<i", len(w.strings))
+    second = w.object_lengths + w.l1
+    for data, width in ((w.l2, 2), (w.l4, 4), (w.l8, 8)):
+        if data:
+            second += bytes(-len(second) % width)
+            second += data
+    second += w.types + struct.pack("<I", TRAILER)
+    a, b = lz4_literals(bytes(first)), lz4_literals(bytes(second))
+    head = bytearray(120)
+    struct.pack_into("<I16sIHH", head, 0, MAGIC + 5, w.kv.format, LZ4, 0, FRAME)
+    struct.pack_into("<4iHHii", head, 28, len(text), 1, 0, len(w.types), w.objects, w.arrays,
+                     len(first) + len(second), len(a) + len(b))
+    struct.pack_into("<12i", head, 72, len(first), len(a), len(second), len(b),
+                     len(w.l1), len(w.l2) // 2, len(w.l4) // 4, len(w.l8) // 8,
+                     w.nodes, w.objects, w.arrays, w.elements)
+    return bytes(head) + a + b
+
+
+def kv3_write(kv: KV3Block, *, keep_v5: bool = False) -> bytes:
+    """Rebuild the tree in LZ4 with its original format GUID. Opt in to v5 for blob-free trees."""
+    version = 5 if keep_v5 and kv.version == 5 else max(2, min(kv.version, 4))
+    w = _Writer(kv, v5=version == 5)
     root_slot = _slot_type(kv.root)
     w.ty(root_slot, kv.root.flag)
     w.write(kv.root, root_slot)
@@ -1043,6 +1078,8 @@ def kv3_write(kv: KV3Block) -> bytes:
     for s in w.strings:
         text += s.encode("utf-8")
         text.append(0)
+    if version == 5:
+        return _write_v5(w, text)
     chunks = []
     for b in w.blobs:
         for i in range(0, len(b), FRAME):
