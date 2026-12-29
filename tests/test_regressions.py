@@ -208,6 +208,23 @@ class LoadoutTests(unittest.TestCase):
                 self.assertEqual(result["1"]["image_inventory"], icon)
                 self.assertEqual(result["2"], items["2"])
 
+    def test_misc_teleport_cannot_replace_the_multikill_banner(self):
+        items = {}
+        # A new item between the two picks forces the default index to see the promoted banner.
+        for iid, cat, slot, prefab in ((1, "multikill_banners", "multikill_banner", "misc"),
+                                       (2, "ancients", "ancient", "ancient"),
+                                       (3, "teleport_effects", "teleport_effect", "misc")):
+            items[str(iid)] = {"name": slot, "prefab": prefab, "item_slot": slot, "image_inventory": "econ/" + slot}
+            it = SkinItem(iid, slot, prefab=prefab)
+            self.db.items[slot] = it
+            self.db.categories[cat] = {slot: it}
+            self.assertTrue(self.ap.apply_category(cat, slot))
+        result = self.build(items)
+        self.assertEqual(result["1"], dict(items["1"], baseitem="1"))
+        target, = self.ap.last_report["overrides"][-1]["targets"]
+        self.assertEqual(result[target]["item_slot"], "teleport_effect")
+        self.assertEqual(result[target]["image_inventory"], "econ/teleport_effect")
+
 
 class VoiceTests(unittest.TestCase):
     def test_stream_offset_wins_over_false_tags_inside_mp3_frames(self):
