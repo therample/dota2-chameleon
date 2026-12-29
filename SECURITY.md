@@ -1,6 +1,6 @@
 # Security and privacy
 
-Chameleon 16.2.1 runs locally with the current user's permissions. Use a standard Windows account. The application reads installed game archives. Applying a selection creates a mod under `game/chameleon_tool` and registers it in `gameinfo_branchspecific.gi`. A selection can also change a marked section of `autoexec.cfg` and loose cursor files. The legacy integrity-file option defaults to off for new profiles. Existing profiles keep their setting. Restore before uninstalling or switching installations.
+Chameleon 16.2.2 runs locally with the current user's permissions. Use a standard Windows account. The application reads installed game archives. Applying a selection creates a mod under `game/chameleon_tool` and registers it in `gameinfo_branchspecific.gi`. A selection can also change a marked section of `autoexec.cfg` and loose cursor files. The legacy integrity-file option defaults to off for new profiles. Existing profiles keep their setting. Restore before uninstalling or switching installations.
 
 ## Data on disk
 
