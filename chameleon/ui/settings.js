@@ -38,10 +38,6 @@ function renderSettings(){
     (rep.overrides||[]).forEach(o=>{
       const voice=rep.voices?.[String(o.key).split('::')[1]];
       const note=[voice?t('voiceDetails',voice):o.note,o.default_icon?t('defaultIconKept'):''].filter(Boolean).join(' · ');
-      if(voice&&o.voice_source==='stock_bank'){
-        rh+='<div class="rep"><b>'+esc(o.item)+'</b><br><span class="nt">'+esc(note)+'</span></div>';
-        return;
-      }
       const m=Object.keys(o.modifiers||{}).map(k=>k+' ×'+o.modifiers[k]).join(', ');
       rh+='<div class="rep"><b>'+esc(o.item)+'</b> <span class="mut">→ '+esc(String(o.key).replace(/npc_dota_hero_/,''))+'</span><br><span class="mut">'+esc(t('targets'))+' '+((o.targets||[]).length)+' · '+esc(m||t('noMods'))+(o.replaces_particles?' · '+o.replaces_particles+' '+esc(t('particleRepl')):'')+(o.hero_model?' · '+esc(t('heroModelTxt'))+' '+esc(String(o.hero_model).split('/').pop()):'')+'</span>'+(note?'<br><span class="nt">'+esc(note)+'</span>':'')+(o.error?'<br><span class="bad">'+esc(o.error)+'</span>':'')+'</div>';
     });
