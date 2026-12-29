@@ -165,6 +165,14 @@ def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> d
     if styles:
         chosen = styles.get(sid)
         if isinstance(chosen, dict):
+            # Once styles are flattened Dota cannot follow the style's icon index.
+            # It indexes alternate_icons, and need not equal the style number.
+            icons = vis.get("alternate_icons")
+            if "alternate_icon" in chosen and isinstance(icons, dict):
+                icon = icons.get(str(chosen["alternate_icon"]))
+                path = icon.get("icon_path") if isinstance(icon, dict) else None
+                if isinstance(path, str) and path.strip():
+                    out["image_inventory"] = path.strip()
             for key, val in chosen.items():
                 if key in ("name", "icon", "alternate_icon", "unlock"):
                     continue

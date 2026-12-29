@@ -489,7 +489,20 @@ class SkinApplier:
         if not isinstance(raw, dict):
             return None
         # _fresh: resolve_prefabs() always returns a private tree - no second deepcopy needed
-        return flatten_style(resolve_prefabs(raw, prefabs), self.active_styles.get(item_name), _fresh=True)
+        src = resolve_prefabs(raw, prefabs)
+        inventory = src.get("image_inventory")
+        src = flatten_style(src, self.active_styles.get(item_name), _fresh=True)
+        icon = src.get("image_inventory")
+        if icon and icon != inventory and inventory and self.database.vpk_readers:
+            # Some style tables name textures Valve no longer ships.
+            if not self._has_inventory_image(icon):
+                src["image_inventory"] = inventory
+        return src
+
+    def _has_inventory_image(self, path: str) -> bool:
+        index = self._base_index()
+        return bool(path) and any(index.resolve(f"panorama/images/{path}{suffix}.vtex")
+                                  for suffix in ("_png", "_jpg", ""))
 
     # ---- stock paths: keep models after a reconnect (technique of Dota2 Mod Manager) ----
     # The server names the STOCK model paths; after a reconnect the client only loads those. So the chosen model is written under
@@ -719,8 +732,25 @@ class SkinApplier:
                     log.warning("model swap kept as a modifier: %s is not readable", new_c)
         return src
 
-    def _override_item(self, default: dict, src: dict, hero_scoped: bool) -> dict:
+    def _override_item(self, default: dict, src: dict, hero_scoped: bool, details: Optional[dict] = None) -> dict:
         res = build_override(default, src, hero_scoped=hero_scoped)
+        if self.database.vpk_readers:
+            # Some legacy wearables still name the default icon (e.g. Algid
+            # Falcon Greaves). Only use an exact texture for the chosen model.
+            model = normalise_path(src.get("model_player", ""))
+            icon = src.get("image_inventory", "")
+            original = default.get("image_inventory")
+            if icon == original or not self._has_inventory_image(icon):
+                candidate = ""
+                if hero_scoped and model.startswith("models/items/") and model.endswith(".vmdl"):
+                    candidate = "econ/" + model[len("models/"):-len(".vmdl")]
+                if candidate != original and self._has_inventory_image(candidate):
+                    res["image_inventory"] = candidate
+                elif icon and original and self._has_inventory_image(original):
+                    # Preserve a working slot image instead of a broken reference.
+                    res["image_inventory"] = original
+                    if details is not None:
+                        details["default_icon"] = True
         if self.config.get("stock_models", True) and not self._is_complex(src):
             stock, paid = default.get("model_player"), src.get("model_player")
             if looks_like_resource(stock) and looks_like_resource(paid) and normalise_path(stock) != normalise_path(paid):
@@ -734,7 +764,12 @@ class SkinApplier:
                     res["model_player"] = stock   # stock path stays; its file now holds the chosen model
                     vis = src.get("visuals") or {}
                     if not any(is_modifier_key(k) and isinstance(v, dict) for k, v in vis.items()):
-                        return default            # nothing else to change: the file swap alone is the whole mod (no items_game needed)
+                        # The model swap alone leaves the old image in the loadout.
+                        # Preserve the stock attachments and other gameplay fields.
+                        icon = res.get("image_inventory")
+                        if not icon or icon == default.get("image_inventory"):
+                            return default
+                        res = dict(default, image_inventory=icon)
                 elif sc and pc:
                     log.warning("model swap skipped: %s is not readable", pc)
         self._data_changed = True
@@ -847,6 +882,7 @@ class SkinApplier:
                 continue
             src = self._prune_model_swaps(src, parts[1] if kind in ("hero", "bugged", "gem") and len(parts) > 1 else None)
             item = self.database.items.get(item_name)
+            extra_info: dict = {}
 
             if kind in ("hero", "bugged") and len(parts) >= 3 and item and item.is_persona and parts[2] in ("persona", "persona_selector", CARRIER_SLOT):
                 hero = parts[1]
@@ -854,7 +890,7 @@ class SkinApplier:
                 ids = resolver.get_default_ids(hero, pslot) or resolver.get_default_ids(hero, "persona_selector")
                 note = ""
                 for iid in ids:
-                    items[iid] = self._override_item(items[iid], src, True)
+                    items[iid] = self._override_item(items[iid], src, True, extra_info)
                 if not ids:
                     # the hero has no default persona entry: add one for this hero, like choosing the persona in the loadout
                     new_id = self._create_hero_default(items, hero, pslot, src)
@@ -863,7 +899,7 @@ class SkinApplier:
                 model = entity_model(src.get("visuals", {}), hero)
                 if model:
                     hero_models[hero] = model
-                record(key, item_name, ids, src, hero, {"hero_model": hero_models.get(hero, "")})
+                record(key, item_name, ids, src, hero, dict(extra_info, hero_model=hero_models.get(hero, "")))
                 if note:
                     report[-1]["note"] = note
 
@@ -892,7 +928,7 @@ class SkinApplier:
                         note = f"persona on: written over the persona's default part '{used}'"
                 if ids:
                     for iid in ids:
-                        items[iid] = self._override_item(items[iid], src, True)
+                        items[iid] = self._override_item(items[iid], src, True, extra_info)
                     if used != slot and slot != CARRIER_SLOT and not note:
                         note = f"hero has no '{slot}' default - applied through its '{used}' default item"
                 else:
@@ -920,7 +956,7 @@ class SkinApplier:
                     model = entity_model(src.get("visuals", {}), hero)
                     if model:
                         hero_models[hero] = model
-                record(key, item_name, ids, src, hero, {"hero_model": hero_models.get(hero, "")})
+                record(key, item_name, ids, src, hero, dict(extra_info, hero_model=hero_models.get(hero, "")))
                 if not ids:
                     report[-1]["error"] = f"hero has no default item for slot '{slot}' or any other slot"
                 elif note:
@@ -1005,7 +1041,7 @@ class SkinApplier:
                     ids = []                                  # never touch Valve's own defaults
                 else:
                     for iid in ids:
-                        items[iid] = self._override_item(items[iid], src, False)
+                        items[iid] = self._override_item(items[iid], src, False, extra_info)
                 carriers: List[str] = []
                 emode = self.config.get("effect_mode", "slot")
                 if cat in self.EFFECT_CATS and mode != "replace" and emode in ("hero", "both"):
@@ -1023,7 +1059,7 @@ class SkinApplier:
                         notes.append(f"created base item #{extra}" + (" next to Valve's default" if len(ids) > 1 else ""))
                 if cat == "couriers":
                     courier_ids.extend(ids)
-                record(key, item_name, ids + carriers, src)
+                record(key, item_name, ids + carriers, src, extra=extra_info)
                 if notes:
                     report[-1]["note"] = "; ".join(notes)
                 if not ids and not carriers:

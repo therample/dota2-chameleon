@@ -16,6 +16,8 @@ from chameleon import soundevents as sound
 from chameleon.applier import SkinApplier
 from chameleon.database import SkinDatabase
 from chameleon.iconsrc import IconSource, candidates_from_inventory_path, choose_icon_path, attribute_icons, missing_item_art
+from chameleon.kv import KeyValueParser
+from chameleon.models import SkinItem
 from chameleon.preview import compiled, extract_audio
 from chameleon.kv3bin import Node, kv3_read, kv3_write, resource_data
 from chameleon.slots import DynamicSlotResolver
@@ -104,6 +106,107 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(flags.count("--disable-gpu"), 1)
             self.assertIn("OtherFeature", flags)
             self.assertEqual(flags.count("CalculateNativeWinOcclusion"), 1)
+
+
+class LoadoutTests(unittest.TestCase):
+    """Build real archives from small item tables, without a Steam installation."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.db = SkinDatabase(self.root)
+        self.ap = SkinApplier(self.root, self.db)
+
+    def build(self, items):
+        from copy import deepcopy
+        game = {"items": deepcopy(items)}
+        self.db.slot_resolver.build_from_items_game(game)
+        loaded = ({"items_game": game}, game, game["items"], {})
+        with (patch.object(self.ap, "_load_items_game", return_value=loaded),
+              patch.object(self.ap.gameinfo, "inject_vpk", return_value=True),
+              patch.object(self.ap.cursors, "restore", return_value=0)):
+            self.assertTrue(self.ap.commit())
+        self.archive = VPKReader(self.ap.pak_path)
+        raw = self.archive.extract_to_bytes("scripts/items/items_game.txt")
+        self.assertTrue(raw, "Dota needs the updated default item even for a single pick")
+        return KeyValueParser(raw.decode()).parse()["items_game"]["items"]
+
+    def test_stock_model_keeps_its_path_and_gets_the_selected_icon(self):
+        builder = VPKBuilder()
+        builder.add_data(b"base", "models/base.vmdl_c")
+        builder.add_data(b"chosen", "models/chosen.vmdl_c")
+        self.db.vpk_readers.append(VPKReader(builder.build_standalone(self.root / "pak01_dir.vpk")))
+        items = {
+            "1": {"name": "Belt", "prefab": "default_item", "item_slot": "belt", "used_by_heroes": {"h": "1"},
+                  "model_player": "models/base.vmdl", "image_inventory": "econ/base",
+                  "visuals": {"skip_model_combine": "1"}},
+            "2": {"name": "Chosen", "prefab": "wearable", "item_slot": "belt", "used_by_heroes": {"h": "1"},
+                  "model_player": "models/chosen.vmdl", "image_inventory": "econ/chosen"},
+        }
+        self.db.items["Chosen"] = SkinItem(2, "Chosen", item_slot="belt")
+        self.assertTrue(self.ap.apply_hero_skin("h", "Chosen"))
+        result = self.build(items)
+        self.assertEqual(self.archive.extract_to_bytes("models/base.vmdl_c"), b"chosen")
+        self.assertEqual(result["1"], dict(items["1"], image_inventory="econ/chosen"))
+        self.assertEqual(result["2"], items["2"])
+
+    def test_exact_model_texture_only_replaces_missing_or_stock_art(self):
+        builder = VPKBuilder()
+        for path in ("econ/base", "econ/items/h/hat", "econ/items/h/hat_blue"):
+            builder.add_data(b"texture", f"panorama/images/{path}_png.vtex_c")
+        self.db.vpk_readers.append(VPKReader(builder.build_standalone(self.root / "pak01_dir.vpk")))
+        default = {"image_inventory": "econ/base"}
+        for source, expected in (("econ/base", "econ/items/h/hat"), ("econ/missing", "econ/items/h/hat"),
+                                 ("econ/items/h/hat_blue", "econ/items/h/hat_blue")):
+            with self.subTest(source=source):
+                pick = {"image_inventory": source, "model_player": "models/items/h/hat.vmdl"}
+                self.assertEqual(self.ap._override_item(default, pick, True)["image_inventory"], expected)
+                self.assertEqual(pick["image_inventory"], source)
+        pick = {"image_inventory": "econ/base", "model_player": "models/items/h/hat2.vmdl"}
+        self.assertEqual(self.ap._override_item(default, pick, True)["image_inventory"], "econ/base")
+
+    def test_unavailable_art_keeps_the_slot_icon_and_explains_why(self):
+        builder = VPKBuilder()
+        for path in ("base", "custom"):
+            builder.add_data(b"texture", f"panorama/images/econ/{path}_png.vtex_c")
+        self.db.vpk_readers.append(VPKReader(builder.build_standalone(self.root / "pak01_dir.vpk")))
+        items = {
+            "1": {"name": "Head", "prefab": "default_item", "item_slot": "head", "used_by_heroes": {"h": "1"},
+                  "image_inventory": "econ/base"},
+            "2": {"name": "Hat", "item_slot": "head", "model_player": "models/items/h/hat.vmdl"},
+        }
+        self.db.items["Hat"] = SkinItem(2, "Hat", item_slot="head")
+        self.assertTrue(self.ap.apply_hero_skin("h", "Hat"))
+        for icon in ("missing", "base", "custom"):
+            with self.subTest(icon=icon):
+                items["2"]["image_inventory"] = "econ/" + icon
+                result = self.build(items)
+                self.assertEqual(result["1"]["image_inventory"], "econ/custom" if icon == "custom" else "econ/base")
+                self.assertEqual(result["1"]["model_player"], items["2"]["model_player"])
+                self.assertEqual(result["2"], items["2"])
+                row, = self.ap.last_report["overrides"]
+                self.assertEqual(bool(row.get("default_icon")), icon != "custom")
+
+    def test_style_uses_its_icon_index_and_falls_back_to_the_item(self):
+        builder = VPKBuilder()
+        for icon in ("hat", "blue"):
+            builder.add_data(b"texture", f"panorama/images/econ/{icon}_png.vtex_c")
+        self.db.vpk_readers.append(VPKReader(builder.build_standalone(self.root / "pak01_dir.vpk")))
+        items = {
+            "1": {"name": "Head", "prefab": "default_item", "item_slot": "head", "used_by_heroes": {"h": "1"}},
+            "2": {"name": "Hat", "image_inventory": "econ/hat", "visuals": {
+                "styles": {"0": {}, "1": {"alternate_icon": "3"}, "2": {"alternate_icon": "1"}},
+                "alternate_icons": {"3": {"icon_path": "econ/blue"}, "1": {"icon_path": "econ/missing"}}}},
+        }
+        self.db.items["Hat"] = SkinItem(2, "Hat", item_slot="head")
+        self.assertTrue(self.ap.apply_hero_skin("h", "Hat"))
+        for style, icon in ((1, "econ/blue"), (2, "econ/hat"), (0, "econ/hat")):
+            with self.subTest(style=style):
+                self.ap.active_styles["Hat"] = style
+                result = self.build(items)
+                self.assertEqual(result["1"]["image_inventory"], icon)
+                self.assertEqual(result["2"], items["2"])
 
 
 class VoiceTests(unittest.TestCase):
