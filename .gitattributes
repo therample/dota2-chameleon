@@ -3,3 +3,15 @@
 *.py text eol=lf
 *.md text eol=lf
 *.svg text eol=lf
+*.woff2 binary
+*.ico binary
+*.png binary
+*.js text eol=lf
+*.css text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.spec text eol=lf
+version text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+LICENSE text eol=lf
