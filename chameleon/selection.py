@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from .common import TELEPORT_CATEGORIES, log
 
+VOICE_SLOTS = {"announcers": "announcer", "mega_kills": "mega_kills"}
+
 if TYPE_CHECKING:
     from .applier import SkinApplier
     from .database import SkinDatabase
@@ -47,7 +49,7 @@ class SavedSelection:
 def exclusive_categories(category: str) -> tuple[str, ...]:
     if category in TELEPORT_CATEGORIES:
         return TELEPORT_CATEGORIES
-    if category == "courier_effects":
+    if category == "courier_effects" or category in VOICE_SLOTS:
         return (category,)
     return ()
 

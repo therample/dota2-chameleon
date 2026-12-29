@@ -85,6 +85,26 @@ class PresetTests(unittest.TestCase):
         self.assertTrue(self.ap.apply_category("teleport_effects", "A"))
         self.assertEqual(self.ap.disabled, set())
 
+    def test_disabled_legacy_voice_cannot_displace_active_pick_in_either_channel(self):
+        from chameleon.models import SkinItem
+        from chameleon.selection import restore_selection
+
+        enabled, inactive = {}, {}
+        for cat in ("announcers", "mega_kills"):
+            self.db.categories[cat] = {}
+            for label, picks, key in (("current", enabled, "announcer"), ("old", inactive, "legacy")):
+                name = cat + " " + label
+                item = SkinItem(len(self.db.items) + 1, name, prefab="announcer")
+                self.db.items[name] = self.db.categories[cat][name] = item
+                picks[f"cat::{cat}::{key}"] = name
+        for overrides in (enabled | inactive, inactive | enabled):
+            for startup in (False, True):
+                settings = {"disabled": list(inactive)}
+                state = {"overrides": overrides, **(settings if startup else {"settings": settings})}
+                self.assertTrue(restore_selection(self.ap, state, startup=startup))
+                self.assertEqual(self.ap.active_overrides, enabled)
+                self.assertFalse(self.ap.disabled)
+
     def test_bad_preset_never_replaces_queue_or_saved_file(self):
         self.ap.active_overrides[self.regular] = "A"
         self.assertTrue(self.bridge.save_preset("Normal"))
