@@ -9,7 +9,7 @@
 | Items | Wards, couriers, courier effects, pets, emblems | A courier model and its effect are separate choices. One courier effect can be active. A pet effigy belongs with pets. |
 | Effects | Head, teleport, blink, death, streak, multikill banners | Team teleports require a start and end particle pair. They share the regular teleport slot. Duplicate pairs collapse to one choice. |
 | Interface | HUD, cursors, loading screens, versus | Cursor packs also use loose files. Unavailable images do not remove an otherwise valid pick. |
-| Sound | Music, mega-kills, announcers | Mega-kills rules run before the generic announcer rule. The two voice channels have independent events and response rules. Multikill banners are visual effects. |
+| Sound | Music, mega-kills, announcers | Mega-kills are classified before announcers. Both use the same prefab, so each speaker goes on its own default slot (`mega_kills` or `announcer`) and retains its own response rules. Multikill banners are visual effects. |
 
 Some categories need a base item when the game supplies no suitable default. The builder combines the base-item policy (`auto`, `create`, `replace`) with the effect target (`slot`, `hero`, `both`). Inspect **Settings → Last result** for the actual targets. A catalog match alone cannot establish in-game rendering.
 
