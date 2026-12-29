@@ -17,7 +17,7 @@ from chameleon.applier import SkinApplier
 from chameleon.database import SkinDatabase
 from chameleon.iconsrc import IconSource, candidates_from_inventory_path, choose_icon_path, attribute_icons, missing_item_art
 from chameleon.preview import compiled, extract_audio
-from chameleon.kv3bin import Node, kv3_read, resource_data
+from chameleon.kv3bin import Node, kv3_read, kv3_write, resource_data
 from chameleon.slots import DynamicSlotResolver
 from chameleon.vpk_io import VPKReader, VPKBuilder
 
@@ -258,6 +258,20 @@ class InstalledGameTests(unittest.TestCase):
             for group in sound._values(rules.root, "m_ResponseGroups"):
                 tests = sound._values(group.get("m_pEmbeddedRule"), "m_Requirements")
                 self.assertEqual(sum(test.s.lower() in identities for test in tests), 1)
+
+    def test_write_v5_keeps_valve_sound_bank_layout(self):
+        index = sound.SoundEventIndex(self.db.vpk_readers)
+        # Phoenix includes typed lists of sound files as well as single paths.
+        for script in (sound.STOCK_ANNOUNCER, sound.STOCK_KILLING_SPREE,
+                       "soundevents/voscripts/game_sounds_vo_phoenix.vsndevts_c"):
+            original = kv3_read(resource_data(index.script(script)))
+            rebuilt = kv3_read(kv3_write(original, keep_v5=True))
+            self.assertEqual(rebuilt.version, original.version)
+            self.assertEqual(rebuilt.format, original.format)
+            self.assertEqual(rebuilt.buffers, original.buffers)
+            for key, field in original.fields.items():
+                if not key.startswith("cmp"):
+                    self.assertEqual(rebuilt.fields[key], field, key)
 
     def test_direct_voice_aliases_without_rules(self):
         index = sound.SoundEventIndex(self.db.vpk_readers)
