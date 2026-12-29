@@ -1,5 +1,15 @@
 # Changelog
 
+## 16.2.2
+
+Close Dota 2, load your preset in the new version and click **Apply** again. Use the default items in both voice slots in Dota 2.
+
+- Announcer and mega-kill picks now put the chosen in-match speaker, name, icon and previews on their separate default slots. Dota keeps its own response rules. Direct sound calls retain every standard event name and the duration of the selected voice lines.
+- Disabled entries in older presets can no longer displace the active announcer or mega-kill pack. If the selected bank is unreadable or has no matching recordings, the build report explains why the default voice was kept.
+- Voice previews now use the stream offset stored in the sound file. Embedded bytes that resemble audio tags no longer cut off the start of a line.
+- Model swaps now update inventory icons while retaining the original model paths for reconnects. Styled items use the selected style's icon when available. The build report flags missing artwork when a slot keeps its original icon.
+- Seasonal teleports no longer overwrite the multikill banner when both items use the same prefab.
+
 ## 16.2.1
 
 ### Memory and responsiveness
