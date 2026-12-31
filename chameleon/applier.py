@@ -83,8 +83,7 @@ class SkinApplier:
         self.cursors = CursorPackInstaller(dota_path, database.vpk_readers)
         self.cursor_pack = ""                         # the pack folder to install ("" = stock)
         self._packed_resources: Set[str] = set()
-        self.last_report: dict = {}
-        self.last_pack_report: dict = {}
+        self.last_report = self._load_report()
         self._build_lock = threading.Lock()
         self._build_index: Optional[BaseIndex] = None
         self.active_styles: Dict[str, int] = {}
@@ -93,6 +92,36 @@ class SkinApplier:
         self.gem_colors: Dict[str, Tuple[int, int, int]] = {}   # hero -> chosen prismatic colour
         self._generated_colors: Dict[str, bytes] = {}   # recoloured files of the current build
         self._kinetic_models: Dict[str, bytes] = {}      # hero models patched for kinetic gems
+
+    def _load_report(self) -> dict:
+        path = CACHE_DIR / "last_build_report.json"
+        try:
+            if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+                return {}
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(report, dict) or report.get("installation") != self.cursors.installation
+                    or not isinstance(report.get("overrides"), list)
+                    or any(type(report.get(key)) is not int or report[key] < 0
+                           for key in ("total_files", "total_bytes", "packed_files", "problems"))
+                    or any(not isinstance(report.get(key, {}), dict)
+                           for key in ("background", "cursors", "pack_items", "voices", "missing_references"))):
+                return {}
+            for entry in report["overrides"]:
+                if (not isinstance(entry, dict) or not isinstance(entry.get("key"), str)
+                        or not isinstance(entry.get("item"), str) or not isinstance(entry.get("targets", []), list)
+                        or not isinstance(entry.get("modifiers", {}), dict)
+                        or type(entry.get("replaces_particles", 0)) is not int):
+                    return {}
+            for stats in report.get("pack_items", {}).values():
+                if not isinstance(stats, dict) or any(type(stats.get(k)) is not int or stats[k] < 0
+                                                      for k in ("files", "bytes")):
+                    return {}
+            lists = [report.get("background", {}).get("replaced", []), *report.get("missing_references", {}).values()]
+            if any(not isinstance(row, list) or not all(isinstance(s, str) for s in row) for row in lists):
+                return {}
+            return report
+        except (OSError, ValueError, RecursionError):
+            return {}
 
     def apply_style(self, item_name: str, style_id: int) -> bool:
         item = self.database.items.get(item_name)
@@ -1357,6 +1386,7 @@ class SkinApplier:
         full = self.config.get("pack_mode", "minimal") == "full"
         remaining = self.MAX_PACK_BYTES - used_bytes
         visited: Set[str] = set()
+        owners: Dict[str, str] = {}
 
         for item_name, src, hero_short in self._final_sources:
             vis = src.get("visuals", {})
@@ -1375,6 +1405,7 @@ class SkinApplier:
                 if remaining < 0:
                     raise RuntimeError("Replacement exceeds the pack limit")
                 out[target] = data
+                owners[target] = item_name
                 if full:
                     paths.add(new)
             if full:
@@ -1383,6 +1414,7 @@ class SkinApplier:
                     if p not in out:
                         remaining -= len(d)
                         out[p] = d
+                        owners[p] = item_name
                 miss = {m for m in miss if not m.endswith(".vmap")}
                 if miss:
                     missing_all.setdefault(item_name, []).extend(sorted(miss))
@@ -1411,6 +1443,12 @@ class SkinApplier:
                         self.last_report["gem_colored_pack_files"] += n
         self.last_report["pack_mode"] = "full" if full else "minimal"
         self.last_report["packed_files"] = len(out)
+        per_item: Dict[str, dict] = {}
+        for path, data in out.items():
+            stats = per_item.setdefault(owners[path], {"files": 0, "bytes": 0})
+            stats["files"] += 1
+            stats["bytes"] += len(data)
+        self.last_report["pack_items"] = per_item
         self.last_report["missing_references"] = {name: sorted(set(paths)) for name, paths in missing_all.items()}
         return out
 
@@ -1528,6 +1566,7 @@ class SkinApplier:
         # A startup repair and a manual Apply can otherwise use the same
         # temporary output and mutate each other's list of replacements.
         with self._build_lock:
+            self.last_report = {}
             self._build_index = BaseIndex(self.database.vpk_readers, cache_bytes=32 * 1024 * 1024,
                                           max_bytes=self.MAX_PACK_BYTES)
             previous_pack = self.cursor_pack
@@ -1605,7 +1644,8 @@ class SkinApplier:
             stage("build", 0, "Rewriting items_game")
             items_text, extra_scripts = self._generate_modified_items_game()
             if items_text is None:
-                say("Error: items_game.txt not available - rebuild the database in Settings")
+                self.last_report["error"] = "items_game.txt not available - rebuild the database in Settings"
+                say("Error: " + self.last_report["error"])
                 return False
             builder = VPKBuilder(max_bytes=self.MAX_PACK_BYTES)
             if self._data_changed:
@@ -1644,7 +1684,7 @@ class SkinApplier:
                     # An unmodified dependency must not cover an explicit model/sound swap.
                     if not builder.contains(vpk_path):
                         builder.add_data(data, vpk_path)
-                    if i % 8 == 0 or i == n:
+                    if i == n or (100 * i // n) != (100 * (i - 1) // n):
                         stage("resources", i / n, f"{i}/{n} files")
             stage("resources", 1, "Resources ready")
             # the kinetic models and the gem-coloured files go in LAST, after the packed item
@@ -1670,9 +1710,11 @@ class SkinApplier:
                         {"key": "river", "item": self.river_color_builder.color, "error": "River material unavailable"})
             stage("extras", 0.4, "River")
             if self.background_builder.background_path:
-                self.background_builder.add_to(builder, lambda m: stage("extras", 0.5, m),
-                                                      int(self.config.get("bg_blur", 0) or 0), int(self.config.get("bg_dim", 10) or 0))
-                self.last_report["background"] = {"replaced": list(self.background_builder.last_replaced), "error": self.background_builder.last_error}
+                added = self.background_builder.add_to(builder, lambda m: stage("extras", 0.5, m),
+                                                       int(self.config.get("bg_blur", 0) or 0),
+                                                       int(self.config.get("bg_dim", 10) or 0))
+                error = self.background_builder.last_error or ("" if added else "Background unavailable")
+                self.last_report["background"] = {"replaced": list(self.background_builder.last_replaced), "error": error}
             stage("extras", 0.8, "River")
             stage("extras", 1, "Extras ready")
 
@@ -1710,24 +1752,28 @@ class SkinApplier:
                         if resumed:
                             pak.rename(off)
                         raise
-            self.last_report["total_files"] = len(builder._path_index)
+            problems = sum(bool(r.get("error")) for r in self.last_report.get("overrides", []))
+            problems += bool(self.last_report.get("background", {}).get("error"))
+            self.last_report.update(total_files=len(builder._path_index), total_bytes=builder.total_bytes,
+                                    installation=self.cursors.installation, problems=problems)
+            self.last_report.setdefault("packed_files", 0)
             if self.river_color_builder.color:
                 self.last_report["river"] = self.river_color_builder.color
             try:
                 atomic_write(CACHE_DIR / "last_build_report.json",
                              json.dumps(self.last_report, indent=2, default=str).encode("utf-8"))
-            except OSError:
-                pass
-            problems = [r for r in self.last_report.get("overrides", []) if r.get("error")]
+            except OSError as exc:
+                log.warning("Cannot persist the build report: %s", exc)
             msg = f"Done! {pak.name}: {len(builder._path_index)} files."
             if problems:
-                msg += f" {len(problems)} item(s) could not be applied - see Settings > Build report."
+                msg = f"Partial build: {problems} change(s) could not be applied - see Settings > Build report."
             self.config["applied_sig"] = generation
             self._save_last_state()
             stage("register", 1, "Done")
             say(msg)
             return True
         except Exception as e:
+            self.last_report["error"] = str(e)
             log.error("Commit error: %s", e, exc_info=True)
             if progress_callback:
                 progress_callback(f"Error: {e}")
