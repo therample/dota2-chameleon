@@ -126,6 +126,14 @@ class BuildIntegrityTests(unittest.TestCase):
         self.assertEqual((self.root / "items_game.txt").read_bytes(), self.original)
         body = VPKReader(self.ap.pak_path).extract_to_bytes(self.schema)
         self.assertEqual(body.count(b"#initial"), 2)
+        snap = self.root / "items_game_snapshot.bin"
+        data = snap.read_bytes()
+        self.assertIn(b"#initial", data)
+        snap.write_bytes(data.replace(b"#initial", b"#changed"))
+        self.assertTrue(self.ap.commit())
+        body = VPKReader(self.ap.pak_path).extract_to_bytes(self.schema)
+        self.assertEqual(body.count(b"#initial"), 2)
+        self.assertNotIn(b"#changed", body)
 
     def test_limit_applies_across_dependencies_before_payload_read(self):
         from chameleon.deps import BaseIndex, walk

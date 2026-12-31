@@ -478,7 +478,13 @@ class SkinApplier:
             return None
         logical = "scripts/items/items_game.txt"
         entry = next(r.files[logical] for r in self.database.vpk_readers if logical in r.files)
-        stamp = ("strict-1", entry["crc"], entry["length"] + len(entry["preload"]))
+        stamp = struct.pack("<4sII", b"KV02", entry["crc"], entry["length"] + len(entry["preload"]))
+
+        def checksum(stream):
+            crc = 0
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                crc = zlib.crc32(chunk, crc)
+            return struct.pack("<I", crc)
 
         def checked(data):
             root = data.get("items_game") if isinstance(data, dict) else None
@@ -492,13 +498,17 @@ class SkinApplier:
             return data, root, items, root.get("prefabs", {})
 
         snap = CACHE_DIR / "items_game_snapshot.bin"
-        if snap.is_file():
-            try:
+        try:
+            if snap.is_file() and snap.stat().st_size <= 4 * path.stat().st_size + 1024:
                 with snap.open("rb") as stream:
-                    if TreeReader(stream).load() == stamp:
+                    if stream.read(len(stamp)) == stamp:
+                        expected = stream.read(4)
+                        if checksum(stream) != expected:
+                            raise ValueError("Snapshot CRC mismatch")
+                        stream.seek(len(stamp) + 4)
                         return checked(TreeReader(stream).load())
-            except Exception as exc:
-                log.warning("Ignoring unreadable item snapshot: %s", exc)
+        except Exception as exc:
+            log.warning("Ignoring unreadable item snapshot: %s", exc)
         raw = path.read_bytes()
         if zlib.crc32(raw) != entry["crc"]:
             raise ValueError("items_game changed while loading")
@@ -508,8 +518,12 @@ class SkinApplier:
         del text
         try:
             with atomic_output(snap) as output:
-                pickle.dump(stamp, output, pickle.HIGHEST_PROTOCOL)
+                output.write(stamp + bytes(4))
                 pickle.dump(loaded[0], output, pickle.HIGHEST_PROTOCOL)
+                output.seek(len(stamp) + 4)
+                digest = checksum(output)
+                output.seek(len(stamp))
+                output.write(digest)
         except (OSError, pickle.PickleError, RecursionError) as exc:
             log.warning("Skipping item snapshot: %s", exc)
         return loaded
