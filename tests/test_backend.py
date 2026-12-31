@@ -217,6 +217,61 @@ class PresetTests(unittest.TestCase):
 
 
 class ThumbnailTests(unittest.TestCase):
+    def test_texture_path_generation_and_late_results(self):
+        from chameleon import icons
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as folder, patch.object(icons, "ICONS_DIR", Path(folder)):
+            job = icons._Request(0, "test", "item_1", 128, "item", "Hat", "hat", "")
+            other = replace(job, path="new_hat")
+            newer = replace(job, source_id="updated")
+            self.assertEqual(len({job.file, other.file, newer.file}), 3)
+            worker = icons._Worker([])
+            image = icons.QImage(128, 128, icons.QImage.Format.Format_ARGB32)
+            image.fill(0xFFAABBCC)
+            with patch.object(worker.source, "item_icon", return_value=icons._resize_png(image, 128)) as fetch:
+                self.assertEqual(worker._read(job)[0], "vpk")
+                self.assertEqual(worker._read(other)[0], "vpk")
+                self.assertEqual(worker._read(newer)[0], "vpk")
+                self.assertEqual(fetch.call_count, 3)
+                worker.clear_queue(generation=1)
+                self.assertEqual(icons._trim_icons(clear=True)[1], 3)
+                worker._read(job)
+                self.assertFalse(job.file.exists())
+
+    def test_icon_disk_budget_and_age(self):
+        from chameleon import icons
+        with (tempfile.TemporaryDirectory() as folder, patch.object(icons, "ICONS_DIR", Path(folder)),
+              patch.object(icons, "_DISK_LIMIT", 4)):
+            old, keep, other = (Path(folder) / f for f in ("v9_first.png", "v10_recent.png", "user.png"))
+            for path in (old, keep, other):
+                path.write_bytes(b"123")
+            os.utime(old, (10, 10))
+            self.assertEqual(icons._trim_icons(), (3, 1))
+            self.assertTrue(keep.exists())
+            self.assertFalse(old.exists())
+            self.assertEqual(icons._trim_icons(reserve=2), (0, 1))
+            self.assertTrue(other.is_file())
+
+    def test_worker_drops_last_payload_before_idle(self):
+        import threading
+        from chameleon import icons
+        released = threading.Event()
+
+        class Payload(bytes):
+            def __del__(self):
+                released.set()
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(icons, "ICONS_DIR", Path(folder)):
+            worker = icons._Worker([])
+            worker.start()
+            try:
+                worker.add(icons._Request(0, "test", "item_1", 128, "item", "Hat", "hat", "",
+                                          mode="web", payload=Payload(524287)))
+                self.assertTrue(released.wait(3))
+            finally:
+                worker.stop()
+                self.assertTrue(worker.wait(2000))
+
     def test_thumbnail_disk_hit_and_bad_file_fallback(self):
         from chameleon import icons
         from chameleon.qt import QImage
