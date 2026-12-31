@@ -69,10 +69,12 @@ def kv_set_unique(block: dict, key: str, value) -> str:
 #              normal bare character ("models/..."), so a comment is only a comment where a
 #              token starts - same as the old _skip_ws, which ran BETWEEN tokens only.
 #   5 brace  - block open / close
+# Match ordinary text in runs, entering the escape branch only at a backslash.
+# Disjoint alternatives keep long quoted strings cheap to scan.
 _TOKEN = re.compile(r'''
     (?P<skip>[\t\r\n \ufeff]+|//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))
-  | "(?P<q1>(?:[^"\\]|\\.)*)(?:"|\Z)[\t\r\n ]*"(?P<q2>(?:[^"\\]|\\.)*)(?:"|\Z)
-  | "(?P<q>(?:[^"\\]|\\.)*)(?:"|\Z)
+  | "(?P<q1>[^"\\]*(?:\\.[^"\\]*)*)(?:"|\Z)[\t\r\n ]*"(?P<q2>[^"\\]*(?:\\.[^"\\]*)*)(?:"|\Z)
+  | "(?P<q>[^"\\]*(?:\\.[^"\\]*)*)(?:"|\Z)
   | (?P<bare>[^\t\r\n {}"]+)
   | (?P<brace>[{}])
 ''', re.VERBOSE | re.DOTALL)
@@ -92,6 +94,7 @@ class KeyValueParser:
         self.len = len(text)
 
     def parse(self, *, strict=False) -> dict:
+        self.pos = 0
         # A local pool shares repeated field names across tens of thousands of items.
         # Avoid process-global interning of strings from arbitrary game data.
         names: dict[str, str] = {}
@@ -109,9 +112,9 @@ class KeyValueParser:
                 if m.start() != self.pos or len(stack) > 256:
                     raise ValueError(f"Invalid KV at offset {self.pos}")
                 self.pos = m.end()
-                if c == '"' and (m.end("q2") == self.len or m.end("q") == self.len):
+                if self.pos == self.len and c == '"' and (m.end("q2") == self.len or m.end("q") == self.len):
                     raise ValueError("Unterminated KV string")
-                if m0.startswith("/*") and not m0.endswith("*/"):
+                if c == '/' and m0.startswith("/*") and (len(m0) < 4 or not m0.endswith("*/")):
                     raise ValueError("Unterminated KV comment")
             if c == '"':                       # quoted token(s) - strip the quotes, unescape only
                 k = m["q1"]
@@ -184,30 +187,36 @@ class KeyValueParser:
 
 class KeyValueWriter:
     @staticmethod
-    def _lines(data: dict, indent=0):
-        tab = "\t" * indent
+    def _emit(data: dict, tab: str, batch: list[str], output: BytesIO) -> None:
+        # Keep a single batch across blocks. Yielding each line through every
+        # parent generator is costly on the deeply nested items_game tree.
         for key, value in data.items():
-            key = kv_base(key).replace('\\', '\\\\').replace('"', '\\"')
+            if len(batch) >= 2048:
+                output.write("\n".join(batch).encode("utf-8"))
+                output.write(b"\n")
+                batch.clear()
+            key = str(key)
+            if DUP_SEP in key:
+                key = kv_base(key)
+            if '\\' in key or '"' in key:
+                key = key.replace('\\', '\\\\').replace('"', '\\"')
             if isinstance(value, dict):
-                yield f'{tab}"{key}"'
-                yield f"{tab}{{"
-                yield from KeyValueWriter._lines(value, indent + 1)
-                yield f"{tab}}}"
+                batch.append(f'{tab}"{key}"')
+                batch.append(f"{tab}{{")
+                KeyValueWriter._emit(value, tab + "\t", batch, output)
+                batch.append(f"{tab}}}")
             else:
-                v = str(value).replace('\\', '\\\\').replace('"', '\\"')
-                yield f'{tab}"{key}"\t\t"{v}"'
+                v = str(value)
+                if '\\' in v or '"' in v:
+                    v = v.replace('\\', '\\\\').replace('"', '\\"')
+                batch.append(f'{tab}"{key}"\t\t"{v}"')
 
     @staticmethod
     def write_bytes(data: dict, indent=0) -> bytes:
         # Bound intermediate Unicode strings even when one label needs four-byte characters.
         with BytesIO() as output:
             batch: list[str] = []
-            for line in KeyValueWriter._lines(data, indent):
-                if len(batch) == 2048:
-                    output.write("\n".join(batch).encode("utf-8"))
-                    output.write(b"\n")
-                    batch.clear()
-                batch.append(line)
+            KeyValueWriter._emit(data, "\t" * indent, batch, output)
             output.write("\n".join(batch).encode("utf-8"))
             return output.getvalue()
 

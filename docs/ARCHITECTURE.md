@@ -59,6 +59,6 @@ The loading screen grid mounts the visible rows and a short margin. One measurem
 
 The loader prepares the language list and cursor index before handing the catalog and builder to Qt. A serial worker handles previews, cache sizing and cleanup. New preview requests supersede older ones. Web and game thumbnails share a decoder. The disk cache keys include the texture identity and source generation. The PNG budget is 256 MiB with a 30-day age limit, and the URL cache has its own 2 MiB limit. A reset invalidates queued and in-flight writes.
 
-Dependency walks share a visited set, a 32 MiB read cache and a 1 GiB payload budget per build. The sound bank cache holds up to 16 MiB. Binary KV3 readers bound the decoded bytes and node count. The KeyValues writer streams batches of 2,048 lines into a byte buffer.
+Dependency walks share a visited set, a 32 MiB read cache and a 1 GiB payload budget per build. The sound bank cache holds up to 16 MiB. Binary KV3 readers bound the decoded bytes and node count. The KeyValues parser scans unescaped text in runs. Nested blocks share a write buffer that flushes before the next key once it reaches 2,048 lines.
 
 The Qt thread publishes completed builds and saves the updated selection. Closing during loading cancels at a stage boundary. The window stays alive until its workers exit. A damaged profile suspends automatic game changes until the user chooses the installation and the original settings have been backed up.

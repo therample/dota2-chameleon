@@ -55,9 +55,22 @@ class BuildIntegrityTests(unittest.TestCase):
         data['key"with\\escapes'] = {}
         kv_set_unique(data, "1", "last")
         self.assertEqual(KeyValueParser(KeyValueWriter.write_bytes(data).decode()).parse(strict=True), data)
-        for broken in ('"key" {', '"key" "broken', '"a" "b" }', '/* open', 'orphan'):
+        for broken in ('"key" {', '"key" "broken', '"a" "b" }', '/* open', '/*/', 'orphan'):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 KeyValueParser(broken).parse(strict=True)
+
+    def test_strict_kv_nested_batches_and_long_quoted_runs(self):
+        from chameleon.kv import KeyValueParser, KeyValueWriter
+        data = {str(i): "value" for i in range(2047)}
+        data["nested"] = {"empty": {}, "child": {"text": "Я" * 32768 + '\\\"\n' + 'x' * 32768}}
+        data["tail"] = {"path": 'a\\b\\', "zero": ""}
+        raw = KeyValueWriter.write_bytes(data)
+        self.assertTrue(raw.endswith(b'\n\t"zero"\t\t""\n}'))
+        parser = KeyValueParser('/**/\n' + raw.decode())
+        self.assertEqual(parser.parse(strict=True), data)
+        self.assertEqual(parser.parse(strict=True), data)
+        with self.assertRaises(ValueError):
+            KeyValueParser('"key" "' + "x" * 32768 + '\\"').parse(strict=True)
 
     def test_updated_game_does_not_get_an_old_build_marked_current(self):
         self.assertTrue(self.ap.commit())
