@@ -109,6 +109,29 @@ class BuildIntegrityTests(unittest.TestCase):
         body = VPKReader(self.ap.pak_path).extract_to_bytes(self.schema)
         self.assertEqual(body.count(b"#initial"), 2)
 
+    def test_limit_applies_across_dependencies_before_payload_read(self):
+        from chameleon.deps import BaseIndex, walk
+        from chameleon.vpk_io import VPKReader, VPKBuilder
+        builder = VPKBuilder(max_bytes=18)
+        for i in range(3):
+            builder.add_data(b"123456", f"models/{i}.vmdl_c")
+        builder.add_data(b"same!!", "models/0.vmdl_c")
+        with self.assertRaises(RuntimeError):
+            builder.add_data(b"x", "extra")
+        reader = VPKReader(builder.build_standalone(self.root / "sample_dir.vpk"))
+        index = BaseIndex([reader])
+        self.ap.config["pack_mode"] = "full"
+        self.ap.MAX_PACK_BYTES = 10
+        self.ap._final_sources = [(str(i), {"model_player": f"models/{i}.vmdl"}, "") for i in range(3)]
+        with patch.object(self.ap, "_base_index", return_value=index), patch.object(
+                reader, "extract_to_bytes", wraps=reader.extract_to_bytes) as read:
+            with self.assertRaises(RuntimeError):
+                self.ap._collect_pack_files()
+            read.assert_called_once_with("models/0.vmdl_c")
+        with patch("chameleon.deps.scan_refs", return_value={"models/other.vmdl"}):
+            _, missing = walk(index, ["models/0.vmdl"], max_depth=0)
+            self.assertEqual(missing, {"models/other.vmdl"})
+
     def test_bad_nested_catalog_rebuilt_once(self):
         from chameleon.database import SkinDatabase
         for field in ("heroes", "slot_map"):

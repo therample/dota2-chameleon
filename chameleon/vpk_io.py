@@ -397,10 +397,12 @@ class VPKBuilder:
     INLINE_ARCHIVE = 0x7FFF
     CHAMELEON_MARKER = b"CHAMELEON_VPK_V13"
 
-    def __init__(self):
+    def __init__(self, *, max_bytes=None):
         # Path, not CRC, is the identity of a VPK entry.
         # Two different paths may legitimately contain identical bytes.
         self._path_index: Dict[str, dict] = {}
+        self.max_bytes = max_bytes
+        self.total_bytes = 0
 
     @property
     def entries(self) -> List[dict]:
@@ -457,6 +459,12 @@ class VPKBuilder:
         # If the same path is added again, replace it. This makes the builder
         # deterministic and lets a later style/resource override an earlier
         # candidate without creating duplicate tree entries.
+        old = self._path_index.get(path)
+        total = self.total_bytes + len(data) + len(preload)
+        if old is not None:
+            total -= len(old["data"]) + len(old["preload"])
+        if self.max_bytes is not None and total > self.max_bytes:
+            raise RuntimeError("Mod exceeds the pack limit. Use minimal mode or fewer picks.")
         entry: dict = {
             "path": path,
             "data": data,
@@ -465,6 +473,7 @@ class VPKBuilder:
         }
 
         self._path_index[path] = entry
+        self.total_bytes = total
 
     def build_standalone(self, output_path: Path):
         output_path = Path(output_path)
