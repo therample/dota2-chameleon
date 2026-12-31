@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Download for Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Chameleon 16.2.2 changelog"></a>
+  <a href="https://github.com/therample/dota2-chameleon/releases/latest"><img src="docs/assets/windows.svg" width="152" alt="Download for Windows x64"></a>&nbsp;<a href="CHANGELOG.md"><img src="docs/assets/release.svg" width="108" alt="Chameleon 16.2.3 changelog"></a>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ Chameleon writes your selection to a separate VPK. Changes are local and your ac
 
 Close Dota 2. If you're upgrading, save your loadout in **Presets** and click **Restore** in the old version.
 
-Download `Chameleon-16.2.2-win-x64.exe` and the matching `.sha256` file from the [same release](https://github.com/therample/dota2-chameleon/releases/latest). [Check the checksum](ANTIVIRUS_notice_en.md) and run the EXE.
+Download `Chameleon-16.2.3-win-x64.exe` and the matching `.sha256` file from the [same release](https://github.com/therample/dota2-chameleon/releases/latest). [Check the checksum](ANTIVIRUS_notice_en.md) and run the EXE.
 
 ## 2. Build your loadout
 
@@ -52,7 +52,9 @@ Wait for the catalog to load. If Chameleon can't find Dota 2, select the install
 
 After upgrading, load your saved preset. To use a custom announcer and mega-kills, equip the default items in both Dota 2 slots. They will show the names and icons of your picks once you apply the loadout.
 
-Click **Apply**, wait for the build to finish and review **Settings → Last result**. Click **Launch** to send the current launch parameters to Steam.
+Click **Apply** and review **Settings → Last result**. In 16.2.3, a model swap at the stock path carries over the selected item's name and rarity along with any available icon. The installed game's localization files supply the name.
+
+For a partial build, check the report for skipped items and styles. If nothing could be applied, the previous mod stays in place. Restart Chameleon after a game update before rebuilding. Click **Launch** to send the current launch parameters to Steam.
 
 > **By default, exiting Chameleon removes the mod and clears the current selection.** Keep Chameleon open until the game closes or turn off **Restore on exit**. Saved presets remain available.
 
