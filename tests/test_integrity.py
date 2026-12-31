@@ -182,3 +182,80 @@ class BuildIntegrityTests(unittest.TestCase):
         self.ap.set_background("")
         self.ap.river_color_builder.color = "blue"
         self.assertTrue(self.ap.has_selection())
+
+    def test_cursor_ownership_and_external_change(self):
+        from chameleon.cursors import CursorPackInstaller
+        a = self.ap.cursors
+        b = CursorPackInstaller(self.root / "other")
+        for installer in (a, b):
+            installer.live.mkdir(parents=True)
+            (installer.live / "arrow.bmp").write_bytes(b"original")
+        a._write_over("arrow.bmp", b"mod")
+        a._write_over("extra.ani", b"added")
+        (b.live / "extra.ani").write_bytes(b"foreign")
+        self.assertTrue(self.ap.is_active())
+        self.assertNotEqual(a.state_file, b.state_file)
+        self.assertEqual(b.restore(), 0)
+        self.assertEqual((b.live / "extra.ani").read_bytes(), b"foreign")
+        (a.live / "extra.ani").write_bytes(b"updated")
+        with self.assertRaises(ValueError):
+            a.restore()
+        self.assertEqual((a.live / "arrow.bmp").read_bytes(), b"mod")
+        self.assertEqual((a.live / "extra.ani").read_bytes(), b"updated")
+        self.assertTrue(a.state_file.is_file())
+
+    def test_failed_restore_or_switch_rolls_back_cursors(self):
+        ap = self.ap
+        self.assertTrue(ap.commit())
+        cur = ap.cursors
+        cur.live.mkdir(parents=True)
+        target = cur.live / "arrow.bmp"
+        target.write_bytes(b"owner")
+        cur._write_over("arrow.bmp", b"new")
+        cur._mark("valve/test")
+        state = cur.state_file.read_bytes()
+        original_unlink = Path.unlink
+
+        def locked(path, **kw):
+            if path == ap.pak_path:
+                raise PermissionError("locked")
+            return original_unlink(path, **kw)
+
+        with patch.object(Path, "unlink", locked):
+            self.assertFalse(ap.restore())
+        self.assertEqual(target.read_bytes(), b"new")
+        self.assertEqual(cur.state_file.read_bytes(), state)
+        self.assertTrue(ap.gameinfo.is_injected())
+        with patch.object(cur, "restore", side_effect=OSError("locked")):
+            self.assertFalse(ap.set_enabled(False))
+        self.assertTrue(ap.pak_path.exists())
+        self.assertTrue(ap.set_enabled(False))
+        ap.cursor_pack = "valve/test"
+        with patch.object(cur, "install", return_value=(0, "missing", "")):
+            self.assertFalse(ap.set_enabled(True))
+        self.assertFalse(ap.is_enabled())
+        self.assertEqual(target.read_bytes(), b"owner")
+
+    def test_failed_archive_replace_rolls_back_loose_files(self):
+        ap = self.ap
+        ap.cursor_pack = "valve/old"
+        ap.mod_dir.mkdir()
+        ap.pak_path.write_bytes(b"old")
+        ap.cursors.live.mkdir(parents=True)
+        stock = ap.cursors.live / "stock.bmp"
+        stock.write_bytes(b"original")
+        replace = os.replace
+
+        def locked(src, dst):
+            if dst == ap.pak_path:
+                raise PermissionError("busy")
+            replace(src, dst)
+
+        with (patch.object(ap, "_commit_cursors", side_effect=lambda: ap.cursors._write_over("stock.bmp", b"new")),
+              patch("os.replace", side_effect=locked)):
+            self.assertFalse(ap.commit())
+        self.assertEqual(stock.read_bytes(), b"original")
+        self.assertEqual(ap.cursor_pack, "valve/old")
+        self.assertFalse(ap.cursors.state_file.exists())
+        self.assertEqual(ap.pak_path.read_bytes(), b"old")
+        self.assertFalse(ap.gameinfo.is_injected())

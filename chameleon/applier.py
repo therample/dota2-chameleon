@@ -399,30 +399,29 @@ class SkinApplier:
         pak, off = self.pak_path, Path(str(self.pak_path) + ".off")
         if pak.exists() and off.exists():
             return False
-        moved = False
-        if on and off.exists():
-            registered = self.gameinfo.is_injected()
-            off.replace(pak)
-            # Steam may have reset the search path while this mod was paused.
-            if not registered and not self.repair_registration():
-                pak.replace(off)
-                return False
-            moved = True
-        if not on and pak.exists():
-            pak.replace(off)
-            moved = True
-        # the cursor pack is loose files next to the game's own: it follows the switch
+        src, dst = (off, pak) if on else (pak, off)
+        if not src.is_file():
+            return False
         try:
-            if moved and on and self.cursor_pack:
-                self.cursors.install(self.cursor_pack)      # (n, why, warn): a switch only re-writes
-            elif moved and not on:
-                self.cursors.restore()
-        except Exception as ex:
+            with self._registration_transaction(), self.cursors.transaction():
+                if on:
+                    if not self.gameinfo.is_injected() and not self.gameinfo.inject_vpk():
+                        raise OSError("Could not register paused mod")
+                    if self.cursor_pack:
+                        _, why, _ = self.cursors.install(self.cursor_pack)
+                        if why:
+                            raise OSError(why)
+                else:
+                    self.cursors.restore()
+                src.rename(dst)
+            return True
+        except (OSError, ValueError) as ex:
             log.warning("cursors not switched: %s", ex)
-        return moved
+            return False
 
     def is_active(self) -> bool:
-        return bool(self.gameinfo.is_injected() or self.pak_path.exists() or Path(str(self.pak_path) + ".off").exists())
+        return bool(self.cursors.state_file.exists() or self.gameinfo.is_injected()
+                    or self.pak_path.exists() or Path(str(self.pak_path) + ".off").exists())
 
     def launch_dota(self, params=""):
         try:
@@ -1524,15 +1523,39 @@ class SkinApplier:
         with self._build_lock:
             self._build_index = BaseIndex(self.database.vpk_readers, cache_bytes=32 * 1024 * 1024,
                                           max_bytes=self.MAX_PACK_BYTES)
+            previous_pack = self.cursor_pack
+            success = False
             try:
-                return self._commit(progress_callback)
+                success = self._commit(progress_callback)
+                return success
             finally:
+                if not success:
+                    self.cursor_pack = previous_pack
                 self._build_index = None
                 # The report contains paths/counts. Generated assets belong to this build only.
                 self._generated_colors.clear()
                 self._generated_sounds.clear()
                 self._kinetic_models.clear()
                 self._final_sources = []
+
+    def _commit_cursors(self):
+        if not self.cursor_pack:
+            count = self.cursors.restore()
+            if count:
+                self.last_report["cursors"] = {"pack": "", "restored": count}
+            return
+        count, why, warning = self.cursors.install(self.cursor_pack)
+        info = self.last_report["cursors"] = {"pack": self.cursor_pack, "files": count}
+        if why:
+            info["error"] = why
+            raise OSError(why)
+        if warning:
+            info["warning"] = warning
+            info["live_pack"] = self.cursors.live_pack()
+            self.last_report.setdefault("overrides", []).append(
+                {"key": "cat::cursors", "item": self.cursor_pack, "error": warning})
+        if not count:
+            info["note"] = "already installed - nothing to change"
 
     def _commit(self, progress_callback=None) -> bool:
         """
@@ -1663,11 +1686,14 @@ class SkinApplier:
                 # autoexec succeed. A locked target must not leave new settings behind.
                 off = Path(str(pak) + ".off")
                 if pak.exists() and off.exists():
-                    raise OSError("Both enabled and paused archives exist. Restore before applying.")
-                with self._registration_transaction():
+                    raise OSError("Conflicting enabled and paused archives. Keep only the intended copy.")
+                with self._registration_transaction(), self.cursors.transaction():
                     if not self.gameinfo.inject_vpk():
                         raise OSError("Could not register gameinfo_branchspecific.gi")
                     self.write_autoexec()
+                    self._commit_cursors()
+                    if check_generation() != generation:
+                        raise ValueError("Game changed before publication. Restart Chameleon.")
                     resumed = off.exists()
                     if resumed:
                         off.rename(pak)
@@ -1677,33 +1703,6 @@ class SkinApplier:
                         if resumed:
                             pak.rename(off)
                         raise
-            # cursors are loose files: they are written over the game's own cursor folder, with
-            # every original backed up, and go back when the pack is taken off (cursors.py)
-            try:
-                if self.cursor_pack:
-                    n_cur, why, warn = self.cursors.install(self.cursor_pack)
-                    self.last_report["cursors"] = {"pack": self.cursor_pack, "files": n_cur}
-                    if warn:
-                        # Dota 2 keeps the pack equipped IN THE GAME over the stock files and
-                        # puts it back on every launch: that is why a pack "does not show"
-                        self.last_report["cursors"]["warning"] = warn
-                        self.last_report["cursors"]["live_pack"] = self.cursors.live_pack()
-                        self.last_report.setdefault("overrides", []).append(
-                            {"key": "cat::cursors", "item": self.cursor_pack, "error": warn})
-                    if why:
-                        # nothing was installed and it is not the "already in place" case: say
-                        # the real reason (the old message blamed missing pictures for everything)
-                        self.last_report.setdefault("overrides", []).append(
-                            {"key": "cat::cursors", "item": self.cursor_pack, "error": why})
-                    elif not n_cur:
-                        self.last_report["cursors"]["note"] = "already installed - nothing to change"
-                else:
-                    n_back = self.cursors.restore()
-                    if n_back:
-                        self.last_report["cursors"] = {"pack": "", "restored": n_back}
-            except Exception as ex:
-                log.warning("cursors not installed: %s", ex)
-                self.last_report["cursors"] = {"pack": self.cursor_pack, "error": str(ex)}
             self.last_report["total_files"] = len(builder._path_index)
             if self.river_color_builder.color:
                 self.last_report["river"] = self.river_color_builder.color
@@ -1780,13 +1779,15 @@ class SkinApplier:
     def restore(self) -> bool:
         with self._build_lock:
             try:
-                with self._registration_transaction(restoring=True):
+                paused = Path(str(self.pak_path) + ".off")
+                if self.pak_path.exists() and paused.exists():
+                    raise OSError("Conflicting enabled and paused archives. Keep only the intended copy.")
+                with self._registration_transaction(restoring=True), self.cursors.transaction():
                     if not self.gameinfo.remove_vpk():
                         raise OSError("Could not unregister the mod")
                     self.remove_autoexec_block()
                     self.cursors.restore()
-                    Path(str(self.pak_path) + ".off").unlink(missing_ok=True)
-                    self.pak_path.unlink(missing_ok=True)
+                    (paused if paused.exists() else self.pak_path).unlink(missing_ok=True)
             except (OSError, ValueError) as exc:
                 log.error("Restore failed: %s", exc)
                 return False
