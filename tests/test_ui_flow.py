@@ -399,6 +399,16 @@ def run_probe(reduced):
         visit("settings")
         wait("screenGrid===null && !document.querySelector('.screens')")
         wait("!S.catItems.length && !S.screenOrder && !Object.keys(S.reg||{}).length")
+        assert js("""(()=>{
+          onProgress(10,'resources','start');
+          const first=$('povs').firstChild;
+          for(let n=11;n<90;n++)onProgress(n,'resources',String(n));
+          const stable=first===$('povs').firstChild&&povPending?.[0]===89;
+          onProgress(95,'register','publish');
+          povFinish(true,1);
+          return stable&&!povFrame&&!povPending&&$('povp').textContent==='100%'&&
+                 $('povt').textContent===t('buildPartial')&&$('pov').classList.contains('err')
+        })()""")
         for name in ("settings", "heroes", "extras", "queue", "home", "presets", "world", "favs") * 3:
             click(f'.nav[data-go="{name}"]')
             wait("document.querySelectorAll('.page.on').length===1 && document.querySelectorAll('.leaving').length<=1")

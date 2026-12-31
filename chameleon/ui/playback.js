@@ -1,25 +1,49 @@
 /* ================= apply progress card ================= */
 const STAGES=['scan','build','resources','extras','write','register'],STN={scan:'stScan',build:'stBuild',resources:'stResources',extras:'stExtras',write:'stWrite',register:'stRegister'};
-let povTimer=0,povHide=0;
+let povTimer=0,povHide=0,povFrame=0,povPending=null,povStage='',povPercent=-1;
 function povSteps(cur,done){
   const ci=STAGES.indexOf(cur);
   $('povs').innerHTML=STAGES.map((x,i)=>'<div class="st'+(done||i<ci?' done':(i===ci?' act':''))+'"><i></i>'+esc(t(STN[x]))+'</div>').join('');
 }
 function povSet(pct){
   const p=Math.max(0,Math.min(100,pct));
+  if(p===povPercent)return;
+  povPercent=p;
   $('povp').textContent=Math.round(p)+'%';$('povb').style.width=Math.max(2,p)+'%';
   $('povring').style.strokeDashoffset=String(201.06*(1-p/100));
   $('pfill').style.width=Math.max(2,p)+'%';
 }
+function cancelProgressFrame(){
+  if(povFrame)cancelAnimationFrame(povFrame);
+  povFrame=0;povPending=null;
+}
 function onProgress(pct,stage,detail){
+  if(stage!==povStage||pct===100){
+    cancelProgressFrame();drawProgress(pct,stage,detail);return;
+  }
+  povPending=[pct,stage,detail];
+  if(!povFrame)povFrame=raf(()=>{
+    const update=povPending;povFrame=0;povPending=null;
+    if(update)drawProgress(...update);
+  });
+}
+function drawProgress(pct,stage,detail){
   const o=$('pov');
   if(!o.classList.contains('on')||o.classList.contains('done')){
     clearTimeout(povHide);S.t0=Date.now();o.classList.remove('done','err');o.classList.add('on');clearInterval(povTimer);
     povTimer=setInterval(()=>{$('povtm').textContent=t('elapsed')+' '+((Date.now()-S.t0)/1000).toFixed(1)+'s'},200)}
-  const stepN=Math.max(0,STAGES.indexOf(stage))+1;$('povt').textContent=t('building')+' · '+t('stepOf',{n:stepN,m:STAGES.length});$('povd').textContent=detail||t('working');$('ptxt').textContent=detail||t('working');
-  povSteps(stage,false);povSet(pct);
+  if(stage!==povStage){
+    povStage=stage;
+    const stepN=Math.max(0,STAGES.indexOf(stage))+1;
+    $('povt').textContent=t('building')+' · '+t('stepOf',{n:stepN,m:STAGES.length});
+    povSteps(stage,false);
+  }
+  const text=detail||t('working');
+  for(const id of ['povd','ptxt'])if($(id).textContent!==text)$(id).textContent=text;
+  povSet(pct);
 }
 function povFinish(ok,problems=0){
+  cancelProgressFrame();povStage='';povPercent=-1;
   const o=$('pov');clearInterval(povTimer);o.classList.add('done');if(!ok||problems)o.classList.add('err');
   $('povt').textContent=t(problems?'buildPartial':ok?'buildDone':'buildFail');
   if(problems)$('povd').textContent=t('someNotApplied',{n:problems});
