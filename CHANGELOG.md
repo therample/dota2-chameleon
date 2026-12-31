@@ -1,5 +1,22 @@
 # Changelog
 
+## 16.2.3
+
+Close Dota 2, save your preset and click **Restore** in the old version before upgrading. This matters especially for cursor packs. Load the preset in 16.2.3, click **Apply** and review **Settings → Last result**.
+
+### Item names, rarity and VPKs
+
+- Stock-path model swaps now carry over the selected item's name token, rarity, quality, type and description. Metadata updates also work when the icon stays the same. The game resolves existing localization tokens.
+- The builder checks the current game files, item cache, parsed snapshot, complete item IDs and the staged VPK before publication. A failed or empty build preserves the previous mod. Partial builds identify skipped changes and the report separates VPK entries from collected dependencies.
+- Disabled persona selectors no longer influence slot selection. Missing required style models are reported. Automatic reapplication includes independent background, river and colour selections.
+
+### Recovery and performance
+
+- Cursor backups belong to each installation. Restore checks file contents and preserves external edits. Publication failures roll back registration and loose cursor changes. The config parser preserves user commands and ignores braces in comments.
+- Imported preset filenames keep their identity. Invalid selections, damaged catalog entries, truncated KV3 resources and temporary audio read failures now have explicit recovery paths.
+- Builds share dependency reads and serialize item data in batches. Thumbnails, web URLs and sound banks have bounded caches. The interface releases temporary gallery data, combines progress updates and runs previews and cache maintenance off the window thread.
+- Discord retries release their event loops. Closing the window lets active workers finish safely. Settings cannot change build options mid-build.
+
 ## 16.2.2
 
 Close Dota 2, load your preset in the new version and click **Apply** again. Use the default items in both voice slots in Dota 2.
