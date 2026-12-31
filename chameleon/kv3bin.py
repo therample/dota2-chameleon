@@ -28,6 +28,9 @@ MAGIC = 0x4B563300          # "KV3" + version byte
 NONE, LZ4, ZSTD = 0, 1, 2
 TRAILER = 0xFFEEDD00
 FRAME = 16384
+_MAX_BYTES = 128 * 1024 * 1024
+_MAX_NODES = 1_000_000
+_MAX_FRAMES = 65_536
 
 
 class KV3Error(ValueError):
@@ -36,41 +39,11 @@ class KV3Error(ValueError):
 
 # --------------------------------------------------------------------- LZ4 block codec
 def lz4_decode(src: bytes, size: int) -> bytes:
-    """One LZ4 block of exactly `size` bytes (literals and back-references).
-    back-references are copied with slices instead of byte-by-byte appends
-    (an overlapping window is repeated, which is exactly what the byte loop produced)."""
+    """Decode a standalone block without preallocating its advertised length."""
+    if not 0 <= size <= _MAX_BYTES:
+        raise KV3Error(f"LZ4 output size {size} exceeds bounds")
     out = bytearray()
-    i, n = 0, len(src)
-    while i < n:
-        token = src[i]; i += 1
-        lit = token >> 4
-        if lit == 15:
-            while i < n:
-                b = src[i]; i += 1
-                lit += b
-                if b != 255:
-                    break
-        out += src[i:i + lit]; i += lit
-        if i >= n:
-            break
-        off = src[i] | (src[i + 1] << 8); i += 2
-        if off <= 0 or off > len(out):
-            raise KV3Error("LZ4 reference outside the output")
-        mlen = token & 15
-        if mlen == 15:
-            while i < n:
-                b = src[i]; i += 1
-                mlen += b
-                if b != 255:
-                    break
-        mlen += 4
-        start = len(out) - off
-        if off >= mlen:
-            out += out[start:start + mlen]
-        else:
-            seg = out[start:]
-            times, rem = divmod(mlen, off)
-            out += seg * times + seg[:rem]
+    _lz4_into(src, out, 0, size)
     if len(out) != size:
         raise KV3Error(f"LZ4 gave {len(out)} bytes, expected {size}")
     return bytes(out)
@@ -92,58 +65,46 @@ def lz4_literals(src: bytes) -> bytes:
     return bytes(out)
 
 
-def _zstd_decompress(src: bytes, size: Optional[int]) -> bytes:
-    """
-    A zstd region unpacked, every frame in it concatenated (d2mm's zstd(): a ruzstd
-    StreamingDecoder reads across frames). The game compresses these blocks in STREAMING mode:
-    the frame header carries no content size, so zstandard's one-shot decompress() refuses with
-    "could not determine content size in frame header" - the error that killed every Terrorblade
-    colour bake. A decompressobj reads any frame; `size`, when the KV3 header gives it, is
-    checked afterwards.
-    """
-    if _zstd is None:
-        raise KV3Error("this block is zstd-compressed: pip install zstandard")
-    out = bytearray()
-    rest = bytes(src)
-    while rest:
-        d = _zstd.ZstdDecompressor().decompressobj()
-        try:
-            out += d.decompress(rest)
-            out += d.flush()
-        except _zstd.ZstdError as ex:
-            raise KV3Error(f"zstd: {ex}")
-        unused = bytes(getattr(d, "unused_data", b"") or b"")
-        if len(unused) >= len(rest):
-            break
-        rest = unused
-    if size is not None and len(out) != size:
-        raise KV3Error(f"zstd gave {len(out)} bytes, expected {size}")
-    return bytes(out)
+def _zstd_decompress(src: bytes, size: int) -> bytes:
+    data = b"".join(_zstd_frames(src, size))
+    if len(data) != size:
+        raise KV3Error(f"zstd gave {len(data)} bytes, expected {size}")
+    return data
 
 
-def _zstd_frames(src: bytes) -> List[bytes]:
-    """Every zstd frame of a region, one after another (d2mm's zstd_frames: a version 4 block's
-    zstd part is the buffer's frame followed by the blobs' frames, back to back). The
-    decompressobj stops after one frame and hands the rest back as unused_data."""
+def _zstd_frames(src: bytes, limit: int = _MAX_BYTES) -> List[bytes]:
+    """Decode consecutive frames, including streaming frames without a content size."""
     if _zstd is None:
         raise KV3Error("this block is zstd-compressed: pip install zstandard")
-    out: List[bytes] = []
-    rest = bytes(src)
-    while rest:
-        d = _zstd.ZstdDecompressor().decompressobj()
+    if not 0 <= limit <= _MAX_BYTES:
+        raise KV3Error("zstd output size exceeds bounds")
+    frames: List[bytes] = []
+    pos = 0
+    while pos < len(src):
+        if len(frames) >= _MAX_FRAMES:
+            raise KV3Error(f"too many zstd frames at {pos}")
+        start = pos
+        frame = bytearray()
         try:
-            frame = d.decompress(rest)
-            frame += d.flush()
+            d = _zstd.ZstdDecompressor(max_window_size=_MAX_BYTES).decompressobj()
+            while not d.eof:
+                if pos == len(src):
+                    raise KV3Error(f"truncated zstd frame at {pos}")
+                # Limit expansion per call even for streams of consecutive RLE blocks.
+                chunk = src[pos:pos + min(4096, 32 + limit // 32768)]
+                decoded = d.decompress(chunk)
+                if len(decoded) > limit:
+                    raise KV3Error(f"zstd output exceeds limit at {pos}")
+                frame.extend(decoded)
+                limit -= len(decoded)
+                pos += len(chunk)
+            pos -= len(d.unused_data)
         except _zstd.ZstdError as ex:
-            raise KV3Error(f"zstd: {ex}")
-        unused = bytes(getattr(d, "unused_data", b"") or b"")
-        if not frame and unused == rest:
-            raise KV3Error("kv3: a zstd frame that gives nothing back")
-        out.append(frame)
-        if len(unused) >= len(rest):
-            break
-        rest = unused
-    return out
+            raise KV3Error(f"zstd at {pos}: {ex}") from ex
+        if pos <= start:
+            raise KV3Error(f"empty zstd input at {pos}")
+        frames.append(bytes(frame))
+    return frames
 
 
 def _zstd_pack(src: bytes) -> bytes:
@@ -507,6 +468,13 @@ def _put_i32(buf: bytearray, at: int, v: int):
 # --------------------------------------------------------------------- reading
 def kv3_read(block: bytes) -> KV3Block:
     """A KV3 block (magic included). Raises KV3Error when it cannot be read whole."""
+    try:
+        return _read_block(block)
+    except (struct.error, IndexError, OverflowError, RecursionError) as exc:
+        raise KV3Error(f"kv3: invalid data or excessive nesting ({exc})") from exc
+
+
+def _read_block(block: bytes) -> KV3Block:
     if len(block) < 24:
         raise KV3Error("kv3: too short")
     magic = struct.unpack_from("<I", block, 0)[0]
@@ -521,7 +489,11 @@ def kv3_read(block: bytes) -> KV3Block:
 
     def field(name, w):
         nonlocal p
+        if p + w > len(block):
+            raise KV3Error(f"kv3: truncated header field {name} at {p}")
         v = struct.unpack_from("<H" if w == 2 else "<i", block, p)[0]
+        if v < 0:
+            raise KV3Error(f"kv3: negative {name} at {p}")
         fields[name] = (v, p)
         p += w
 
@@ -544,13 +516,18 @@ def kv3_read(block: bytes) -> KV3Block:
     h = lambda n: fields.get(n, (0, 0))[0]
     if h("dict") != 0:
         raise KV3Error("kv3: a compression dictionary is not handled")
+    expanded = h("unc1") + h("unc2") if version >= 5 else h("unc")
+    if expanded + h("blobs") > _MAX_BYTES or h("blocks") > _MAX_NODES:
+        raise KV3Error(f"kv3: excessive buffer or blob count in header at {p}")
+    if version >= 2 and h("cmp") > len(block) - p:
+        raise KV3Error(f"kv3: short compressed buffer at {p}")
     header_end = p
 
     def unpack(size, csize):
         nonlocal p
         n = size if method == NONE else csize
-        if n < 0:
-            raise KV3Error("kv3: a buffer of negative size")
+        if n > len(block) - p:
+            raise KV3Error(f"kv3: short buffer at {p}")
         src = block[p:p + n]
         p += len(src)
         if method == NONE:
@@ -566,7 +543,7 @@ def kv3_read(block: bytes) -> KV3Block:
         buffers = [unpack(h("unc1"), h("cmp1")), unpack(h("unc2"), h("cmp2"))]
     elif method == ZSTD:
         n = max(0, h("cmp"))
-        zstd_frames = _zstd_frames(block[p:p + n])
+        zstd_frames = _zstd_frames(block[p:p + n], expanded + h("blobs"))
         p += n
         raw = zstd_frames[0] if zstd_frames else b""
         if len(raw) != max(0, h("unc")):
@@ -583,13 +560,15 @@ def kv3_read(block: bytes) -> KV3Block:
 
     class Lane:
         def __init__(self, buf, at, end):
+            if not 0 <= at <= end <= len(buffers[buf]):
+                raise KV3Error(f"kv3: lane {at}..{end} outside buffer {buf}")
             self.buf, self.at, self.end = buf, at, end
 
         def take(self, width):
             at = self.at
             self.at += width
             if self.at > self.end:
-                raise KV3Error("kv3: a lane ran out")
+                raise KV3Error(f"kv3: short lane in buffer {self.buf} at {at}")
             return at
 
     def u16(buf, at):
@@ -609,15 +588,19 @@ def kv3_read(block: bytes) -> KV3Block:
         l2 = Lane(0, off, off + h("c2") * 2); off = l2.end
     off = (off + 3) & ~3
     l4 = Lane(0, off, off + h("c4") * 4); off = l4.end
-    off = (off + 7) & ~7
+    if version < 5 or h("c8"):
+        off = (off + 7) & ~7
     l8 = Lane(0, off, off + h("c8") * 8); off = l8.end
-    n_strings = i32(0, l4.at); l4.at += 4
+    n_strings = i32(0, l4.take(4))
+    if not 0 <= n_strings <= _MAX_NODES:
+        raise KV3Error(f"kv3: invalid string count at {l4.at - 4}")
     lanes = [l1, l2, l4, l8]
     main = [0, 1, 2, 3]
     strings = []
     text_at = l1.at if version >= 5 else off
-    for _ in range(max(0, n_strings)):
-        z = buffers[0].find(b"\x00", text_at)
+    text_end = l1.end if version >= 5 else len(b0)
+    for _ in range(n_strings):
+        z = b0.find(b"\x00", text_at, text_end)
         if z < 0:
             raise KV3Error("kv3: a string with no end")
         strings.append(buffers[0][text_at:z].decode("utf-8", "replace"))
@@ -679,34 +662,24 @@ def kv3_read(block: bytes) -> KV3Block:
         total = sum(lengths)
         if total != h("blobs") or any(n < 0 for n in lengths):
             raise KV3Error("kv3: the blob lengths do not add up")
-        data = bytearray(total)
-        if zstd_blobs is not None:
-            raw = zstd_blobs + block[p:p + 4]
-            src, p2 = raw, 0
-            o = 0
-            for n in lengths:
-                data[o:o + n] = raw[p2:p2 + n]
-                o += n
-                p2 += n
-            blob_data = bytes(data)
+        if method == ZSTD:
+            if zstd_blobs is None:
+                size = h("cmp") - h("cmp1") - h("cmp2")
+                if size < 0 or p + size > len(block):
+                    raise KV3Error(f"kv3: invalid compressed blob size at {p}")
+                zstd_blobs = _zstd_decompress(block[p:p + size], total)
+                p += size
+            if len(zstd_blobs) != total or block[p:p + 4] != struct.pack("<I", TRAILER):
+                raise KV3Error(f"kv3: invalid zstd blobs or trailer at {p}")
+            blob_data = zstd_blobs
             blob_part_end = p + 4
-        elif method == ZSTD:
-            size = max(0, h("cmp") - h("cmp1") - h("cmp2"))
-            raw = _zstd_decompress(block[p:p + size], None) + block[p + size:p + size + 4]
-            o = 0
-            for n in lengths:
-                data[o:o + n] = raw[:n]
-                raw = raw[n:]
-                o += n
-            blob_data = bytes(data)
-            blob_part_end = p + size + 4
         else:
             pp = p
             if not lz4b:
-                need = sum(max(0, n) for n in lengths)
-                blob_data = block[pp:pp + need]
-                pp += need
+                blob_data = block[pp:pp + total]
+                pp += total
             else:
+                data = bytearray()
                 frame_index, o = 0, 0
                 for n in lengths:
                     left = max(0, n)
@@ -714,6 +687,8 @@ def kv3_read(block: bytes) -> KV3Block:
                         if frame_index >= frames:
                             raise KV3Error("kv3: the blob frames ran out")
                         size = u16(tbuf, frames_at + frame_index * 2)
+                        if size > len(block) - pp:
+                            raise KV3Error(f"kv3: short LZ4 frame at {pp}")
                         src = block[pp:pp + size]
                         got = _lz4_into(src, data, o, min(frame_size, left))
                         if got == 0:
@@ -723,7 +698,7 @@ def kv3_read(block: bytes) -> KV3Block:
                         left -= got
                         frame_index += 1
                 blob_data = bytes(data)
-            if struct.unpack_from("<I", block, pp)[0] != TRAILER:
+            if block[pp:pp + 4] != struct.pack("<I", TRAILER):
                 raise KV3Error("kv3: no trailer after the blobs")
             blob_part_end = pp + 4
     blob_part = block[blobs_at:blob_part_end]
@@ -761,8 +736,13 @@ def kv3_read(block: bytes) -> KV3Block:
         i = i32(lanes[main[2]].buf, lanes[main[2]].take(4))
         return w_strings[i] if 0 <= i < len(w_strings) else ""
 
+    remaining = _MAX_NODES
+
     def read_value(t, type_at, l, flag):
-        nonlocal w_blob_read
+        nonlocal w_blob_read, remaining
+        remaining -= 1
+        if remaining < 0:
+            raise KV3Error(f"kv3: too many nodes at type offset {lanes[types].at}")
         if t in (1, 13, 14):
             node = Node("other", t, flag)
             return node
@@ -825,7 +805,8 @@ def kv3_read(block: bytes) -> KV3Block:
             n = (i32(lanes[main[2]].buf, lanes[main[2]].take(4)) if t in (8, 10)
                  else byte(lanes[main[0]].buf, lanes[main[0]].take(1)))
             node = Node("array", t, flag)
-            n = max(0, n)
+            if not 0 <= n <= remaining:
+                raise KV3Error(f"kv3: invalid array length {n} at type offset {lanes[types].at}")
             if t == 8:
                 for _ in range(n):
                     et, eat, ef = read_type()
@@ -841,7 +822,9 @@ def kv3_read(block: bytes) -> KV3Block:
             n = (i32(lanes[object_lengths].buf, lanes[object_lengths].take(4))
                  if object_lengths is not None else i32(lanes[main[2]].buf, lanes[main[2]].take(4)))
             node = Node("object", t, flag)
-            for _ in range(max(0, n)):
+            if not 0 <= n <= remaining:
+                raise KV3Error(f"kv3: invalid object size {n} at type offset {lanes[types].at}")
+            for _ in range(n):
                 ty, tat, tf = read_type()
                 si = i32(lanes[main[2]].buf, lanes[main[2]].take(4))
                 name = w_strings[si] if 0 <= si < len(w_strings) else ""
@@ -866,6 +849,8 @@ def kv3_read(block: bytes) -> KV3Block:
 
 def _lz4_into(src: bytes, out: bytearray, start: int, max_: int) -> int:
     """One LZ4 block decoded into `out` at `start` (a reference may reach back before it)."""
+    if not 0 <= start <= len(out) or not 0 <= max_ <= _MAX_BYTES - start:
+        raise KV3Error(f"kv3: invalid LZ4 output range at {start}")
     i, o = 0, start
     end = start + max_
     n = len(src)
@@ -878,6 +863,10 @@ def _lz4_into(src: bytes, out: bytearray, start: int, max_: int) -> int:
                 lit += b
                 if b != 255:
                     break
+            else:
+                raise KV3Error(f"kv3: short LZ4 literal length at {i}")
+        if i + lit > n:
+            raise KV3Error(f"kv3: short LZ4 literal at {i}")
         if o + lit > end:
             raise KV3Error("kv3: LZ4 ran past the output")
         out[o:o + lit] = src[i:i + lit]
@@ -885,6 +874,8 @@ def _lz4_into(src: bytes, out: bytearray, start: int, max_: int) -> int:
         o += lit
         if i >= n:
             break
+        if n - i < 2:
+            raise KV3Error(f"kv3: short LZ4 offset at {i}")
         back = src[i] | (src[i + 1] << 8); i += 2
         m = token & 15
         if m == 15:
@@ -893,6 +884,8 @@ def _lz4_into(src: bytes, out: bytearray, start: int, max_: int) -> int:
                 m += b
                 if b != 255:
                     break
+            else:
+                raise KV3Error(f"kv3: short LZ4 match length at {i}")
         m += 4
         if back == 0 or back > o:
             raise KV3Error("kv3: LZ4 reference outside the output")
