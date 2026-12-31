@@ -244,6 +244,7 @@ class ChameleonBridge(QObject):
         profile = (self.config.get("language"), self.config.get("icon_field"), len(items))
         cached = self._category_cache.get(category)
         if cached and cached[0] is items and cached[1] == profile:
+            self._category_cache[category] = self._category_cache.pop(category)
             return cached[2]
         try:
             compact = category == "loadings"
@@ -251,6 +252,8 @@ class ChameleonBridge(QObject):
                                  ensure_ascii=False, separators=(",", ":"))
             if items:
                 self._category_cache[category] = items, profile, payload
+                while len(self._category_cache) > 4:
+                    self._category_cache.pop(next(iter(self._category_cache)))
             return payload
         except Exception as e:
             log.error(f"Error getting category items: {e}")

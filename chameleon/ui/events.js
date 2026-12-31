@@ -46,7 +46,7 @@ document.addEventListener('click',e=>{
     case 'heroView':{if(S.heroView===v)break;S.heroView=v;try{localStorage.setItem('chameleon.heroView',v)}catch(e){}renderHeroes();positionAttrTrack()}break;
     case 'shelf':chooseShelf(v);break;
     case 'shuffle':drawFeatured(true);break;
-    case 'featured':{const item=S.reg[n];if(item)openHero(item.hero,item)}break;
+    case 'featured':{const item=S.featured.find(x=>x.name===n);if(item)openHero(item.hero,item)}break;
     case 'back':S.cur=null;S.catalog=null;go('heroes');break;
     case 'group':{
       if(S.group===v)break;

@@ -66,6 +66,7 @@ function go(p,opts={}){
   awaitingIcons.clear();
   iconQueue.clear();
   cancelBatch();
+  if(p!=='extras'){S.catItems=[];S.screenOrder=null;catRequest++}
   const result=draw(opts);
   if(result?.then)result.then(reveal).catch(err=>{
     if(revision!==pageRevision)return;
