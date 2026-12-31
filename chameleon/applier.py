@@ -1443,11 +1443,18 @@ class SkinApplier:
         return self.dota_path / "game" / "dota" / "cfg" / "autoexec.cfg"
 
     def _strip_autoexec_block(self, text: str) -> str:
-        # Older blocks do not indicate whether the preceding newline belonged to the user.
+        if self.AUTOEXEC_BEGIN not in text and self.AUTOEXEC_END not in text:
+            return text
         begin = re.escape(self.AUTOEXEC_BEGIN)
-        joined = r"\n" + begin + re.escape(self.AUTOEXEC_JOIN)
-        pat = re.compile(f"(?:{joined}|{begin}).*?" + re.escape(self.AUTOEXEC_END) + r"[ \t]*\r?\n?", re.S)
-        return pat.sub("", text)
+        end = re.escape(self.AUTOEXEC_END)
+        joined = re.escape(self.AUTOEXEC_JOIN)
+        block = re.search(rf"(?ms)^[ \t]*{begin}({joined})?[ \t]*\r?\n.*?^[ \t]*{end}[ \t]*(?:\r?\n|\Z)", text)
+        if not block or text.count(self.AUTOEXEC_BEGIN) != 1 or text.count(self.AUTOEXEC_END) != 1:
+            raise ValueError("Incomplete or ambiguous Chameleon block in autoexec.cfg")
+        start = block.start()
+        if block[1] and start and text[start - 1] == "\n":
+            start -= 1
+        return text[:start] + text[block.end():]
 
     def _autoexec_block(self) -> str:
         """The one line Chameleon ever keeps in autoexec.cfg: an emblem is drawn on the selection

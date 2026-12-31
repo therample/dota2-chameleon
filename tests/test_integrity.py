@@ -204,6 +204,32 @@ class BuildIntegrityTests(unittest.TestCase):
         self.assertEqual((a.live / "extra.ani").read_bytes(), b"updated")
         self.assertTrue(a.state_file.is_file())
 
+    def test_partial_or_ambiguous_autoexec_blocks_are_never_removed(self):
+        a = self.ap
+        a.autoexec_path.parent.mkdir(parents=True)
+        a._ring_swapped = True
+        for marker in (a.AUTOEXEC_BEGIN, a.AUTOEXEC_END, a._autoexec_block() * 2):
+            original = f"// user\n{marker}\nbind X own-command\n".encode()
+            a.autoexec_path.write_bytes(original)
+            for operation in (a.write_autoexec, a.remove_autoexec_block):
+                with self.assertRaises(ValueError):
+                    operation()
+                self.assertEqual(a.autoexec_path.read_bytes(), original)
+
+    def test_gameinfo_skips_braces_in_strings_and_comments(self):
+        gi = self.ap.gameinfo
+        original = b'// FileSystem {\n"FileSystem"\n{\n // } \n "label" "}" /* } */\n Other value\n}\n'
+        gi.branch_path.write_bytes(original)
+        self.assertTrue(gi.inject_vpk())
+        patched = gi.branch_path.read_bytes()
+        self.assertGreater(patched.index(b"SearchPaths"), patched.index(b"Other value"))
+        self.assertTrue(gi.remove_vpk())
+        self.assertEqual(gi.branch_path.read_bytes(), original)
+        gi.branch_path.write_bytes(original * 2)
+        with self.assertRaises(ValueError):
+            gi.inject_vpk()
+        self.assertEqual(gi.branch_path.read_bytes(), original * 2)
+
     def test_failed_restore_or_switch_rolls_back_cursors(self):
         ap = self.ap
         self.assertTrue(ap.commit())

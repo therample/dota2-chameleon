@@ -234,7 +234,8 @@ class CursorPackInstaller:
             self._undo = None
 
     def _put(self, path: Path, data: Optional[bytes]):
-        if path.is_symlink() or path.parent.is_symlink() or path.parent.is_junction():
+        if (path.is_symlink() or path.parent.is_symlink()
+                or getattr(path.parent, "is_junction", lambda: False)()):
             raise ValueError(f"Refusing a redirected cursor path: {path.name}")
         if self._undo is not None and path not in self._undo:
             self._undo[path] = path.read_bytes() if path.exists() else None
