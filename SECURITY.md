@@ -1,8 +1,10 @@
 # Security and privacy
 
-Chameleon 16.2.2 runs locally with the current user's permissions. Use a standard Windows account. The application reads installed game archives. Applying a selection creates a mod under `game/chameleon_tool` and registers it in `gameinfo_branchspecific.gi`. A selection can also change a marked section of `autoexec.cfg` and loose cursor files. The legacy integrity-file option defaults to off for new profiles. Existing profiles keep their setting. Restore before uninstalling or switching installations.
+Chameleon 16.2.3 runs locally with the current user's permissions. Use a standard Windows account. The application reads installed game archives. Applying a selection creates a mod under `game/chameleon_tool` and registers it in `gameinfo_branchspecific.gi`. A selection can also change a marked section of `autoexec.cfg` and loose cursor files. The legacy integrity-file option defaults to off for new profiles. Existing profiles keep their setting. Restore before uninstalling or switching installations.
 
 ## Data on disk
+
+Cursor backups in `backups/cursor/` are grouped by a digest of the installation path. Chameleon compares the installed and original file digests before restoring them. If a file changed outside Chameleon, keep both copies and inspect the conflict. Before upgrading, use **Restore** in the old version on the original installation. Older cursor manifests have no installation identifier.
 
 `%USERPROFILE%\.chameleon` holds configuration, favorites, presets, backups, logs, the local catalog and cached files. The advanced `CHAMELEON_HOME` environment variable overrides this location. Protect the profile as you would other application data. Back it up before troubleshooting. Keep backups until the game has been restored.
 
