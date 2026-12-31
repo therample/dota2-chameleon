@@ -157,16 +157,26 @@ class LoadoutTests(unittest.TestCase):
         items = {
             "1": {"name": "Belt", "prefab": "default_item", "item_slot": "belt", "used_by_heroes": {"h": "1"},
                   "model_player": "models/base.vmdl", "image_inventory": "econ/base",
+                  "item_name": "#Old", "item_description": "#Old_Description",
                   "visuals": {"skip_model_combine": "1"}},
             "2": {"name": "Chosen", "prefab": "wearable", "item_slot": "belt", "used_by_heroes": {"h": "1"},
+                  "item_name": "#Chosen", "item_rarity": "mythical", "item_quality": "unique",
                   "model_player": "models/chosen.vmdl", "image_inventory": "econ/chosen"},
         }
         self.db.items["Chosen"] = SkinItem(2, "Chosen", item_slot="belt")
         self.assertTrue(self.ap.apply_hero_skin("h", "Chosen"))
-        result = self.build(items)
-        self.assertEqual(self.archive.extract_to_bytes("models/base.vmdl_c"), b"chosen")
-        self.assertEqual(result["1"], dict(items["1"], image_inventory="econ/chosen"))
-        self.assertEqual(result["2"], items["2"])
+        for mode in ("minimal", "full"):
+            self.ap.config["pack_mode"] = mode
+            for icon in ("econ/chosen", "econ/base", ""):
+                with self.subTest(mode=mode, icon=icon):
+                    items["2"]["image_inventory"] = icon
+                    result = self.build(items)
+                    self.assertEqual(self.archive.extract_to_bytes("models/base.vmdl_c"), b"chosen")
+                    expected = dict(items["1"], image_inventory=icon or "econ/base",
+                                    item_name="#Chosen", item_rarity="mythical", item_quality="unique")
+                    del expected["item_description"]
+                    self.assertEqual(result["1"], expected)
+                    self.assertEqual(result["2"], items["2"])
 
     def test_exact_model_texture_only_replaces_missing_or_stock_art(self):
         builder = VPKBuilder()
