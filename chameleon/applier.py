@@ -86,6 +86,7 @@ class SkinApplier:
         self.last_report: dict = {}
         self.last_pack_report: dict = {}
         self._build_lock = threading.Lock()
+        self._build_index: Optional[BaseIndex] = None
         self.active_styles: Dict[str, int] = {}
         self._generated_sounds: Dict[str, bytes] = {}
         self._voice_stats: dict = {}
@@ -1286,12 +1287,14 @@ class SkinApplier:
 
     # ================================================================== resources
     def _base_index(self) -> BaseIndex:
+        if self._build_index is not None:
+            return self._build_index
         idx = getattr(self, "_base_index_cache", None)
         if idx is None:
             idx = self._base_index_cache = BaseIndex(self.database.vpk_readers)
         return idx
 
-    def _collect_pack_files(self, progress=None) -> Dict[str, bytes]:
+    def _collect_pack_files(self, progress=None, *, used_bytes=0) -> Dict[str, bytes]:
         """
         Files that must be added to the mod pak:
           * minimal (default): ONLY particle replacements - the new particle is written under the old path.
@@ -1304,28 +1307,34 @@ class SkinApplier:
         out: Dict[str, bytes] = {}
         missing_all: Dict[str, List[str]] = {}
         full = self.config.get("pack_mode", "minimal") == "full"
+        remaining = self.MAX_PACK_BYTES - used_bytes
+        visited: Set[str] = set()
 
         for item_name, src, hero_short in self._final_sources:
             vis = src.get("visuals", {})
+            paths = self._meaningful_paths(src)
             for old, new in self._swaps(vis, hero_short):
+                target = old if old.endswith("_c") else old + "_c"
+                available = remaining + len(out.get(target, b""))
+                if isinstance(index, BaseIndex) and index.size(new) > available:
+                    raise RuntimeError("Replacement exceeds the pack limit")
                 got = index.read(new)
                 if not got:
                     missing_all.setdefault(item_name, []).append(new)
                     continue
-                real_new, data = got
-                target = old if old.endswith("_c") else old + "_c"
+                _, data = got
+                remaining = available - len(data)
+                if remaining < 0:
+                    raise RuntimeError("Replacement exceeds the pack limit")
                 out[target] = data
                 if full:
-                    files, miss = walk(index, [new], max_bytes=self.MAX_PACK_BYTES)
-                    if miss:
-                        missing_all.setdefault(item_name, []).extend(sorted(miss))
-                    for p, d in files.items():
-                        out.setdefault(p, d)
-            paths = self._meaningful_paths(src)
+                    paths.add(new)
             if full:
-                files, miss = walk(index, sorted(paths), max_bytes=self.MAX_PACK_BYTES)
+                files, miss = walk(index, sorted(paths), max_bytes=remaining, visited=visited)
                 for p, d in files.items():
-                    out.setdefault(p, d)
+                    if p not in out:
+                        remaining -= len(d)
+                        out[p] = d
                 miss = {m for m in miss if not m.endswith(".vmap")}
                 if miss:
                     missing_all.setdefault(item_name, []).extend(sorted(miss))
@@ -1464,9 +1473,12 @@ class SkinApplier:
         # A startup repair and a manual Apply can otherwise use the same
         # temporary output and mutate each other's list of replacements.
         with self._build_lock:
+            self._build_index = BaseIndex(self.database.vpk_readers, cache_bytes=32 * 1024 * 1024,
+                                          max_bytes=self.MAX_PACK_BYTES)
             try:
                 return self._commit(progress_callback)
             finally:
+                self._build_index = None
                 # The report contains paths/counts. Generated assets belong to this build only.
                 self._generated_colors.clear()
                 self._generated_sounds.clear()
@@ -1516,7 +1528,7 @@ class SkinApplier:
             if items_text is None:
                 say("Error: items_game.txt not available - rebuild the database in Settings")
                 return False
-            builder = VPKBuilder()
+            builder = VPKBuilder(max_bytes=self.MAX_PACK_BYTES)
             if self._data_changed:
                 builder.add_data(items_text, "scripts/items/items_game.txt")
                 for path, text in extra_scripts.items():
@@ -1547,7 +1559,7 @@ class SkinApplier:
                 self.last_report["voices"] = self._voice_stats.copy()
             if self.pack_resources:
                 stage("resources", 0, "Collecting resources")
-                files = self._collect_pack_files(lambda m: None)
+                files = self._collect_pack_files(used_bytes=builder.total_bytes)
                 n = max(1, len(files))
                 for i, (vpk_path, data) in enumerate(files.items(), 1):
                     # An unmodified dependency must not cover an explicit model/sound swap.
