@@ -398,6 +398,7 @@ def run_probe(reduced):
                     el.getBoundingClientRect().bottom<=el.closest('.card').getBoundingClientRect().bottom+1)""")
         visit("settings")
         wait("screenGrid===null && !document.querySelector('.screens')")
+        wait("!S.catItems.length && !S.screenOrder && !Object.keys(S.reg||{}).length")
         for name in ("settings", "heroes", "extras", "queue", "home", "presets", "world", "favs") * 3:
             click(f'.nav[data-go="{name}"]')
             wait("document.querySelectorAll('.page.on').length===1 && document.querySelectorAll('.leaving').length<=1")

@@ -63,7 +63,16 @@ function pickTeleport(id){
   cham.set_option('teleport_tab',id);
   selectCategory(id,true);
 }
-let catRequest=0;
+let catRequest=0,pendingCategory=null;
+function categoryData(category){
+  const key=[category,LANG,S.cfg.icon_field].join('|');
+  if(pendingCategory?.key===key)return pendingCategory.result;
+  const result=cham.get_category_items(category).finally(()=>{
+    if(pendingCategory?.result===result)pendingCategory=null;
+  });
+  pendingCategory={key,result};
+  return result;
+}
 function loadCategory(direction=0){
   syncTP();
   stopPreview();
@@ -82,7 +91,7 @@ function loadCategory(direction=0){
     show();return;
   }
   S.catItems=[];S.screenOrder=null;
-  return cham.get_category_items(category).then(s=>{
+  return categoryData(category).then(s=>{
     if(request!==catRequest||category!==S.cat||S.page!=='extras')return;
     S.catItems=J(s)||[];
     S.cachedCat=category;S.cachedLang=LANG;

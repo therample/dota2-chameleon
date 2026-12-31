@@ -44,7 +44,6 @@ function renderQueue(){
   return cham.get_selected_items().then(s=>{
     if(S.page!=='queue'||request!==queueRequest)return;
     const entries=J(s)||{};
-    Object.values(entries).forEach(({item})=>{if(item)S.reg[item.name]=item});
     drawQueue(entries);
   });
 }
@@ -54,7 +53,7 @@ function drawQueue(entries){
   const row=(k,v)=>{
     n++;
     const entry=entries[k],unavailable=entry?.unavailable;
-    const it=unavailable?null:(entry?.item||S.reg[v]);
+    const it=unavailable?null:entry?.item;
     const off=(a.disabled||[]).includes(k);
     const art=it?.presentation||unavailable?'':it?ph('item',it):'<div class="ph loaded"><span class="ini" style="display:block">'+esc(initials(v))+'</span></div>';
     const control=unavailable?'<span class="sub">'+esc(t('unavailableItem'))+'</span>'

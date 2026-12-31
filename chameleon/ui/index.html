@@ -116,7 +116,7 @@
 /* ================= state & helpers ================= */
 let cham=null;
 const S={heroes:[],attributeIcons:{},attr:'',cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},counts:{heroes:{},slots:{}},page:'home',grp:'world',cat:'weather',cats:[],catItems:[],
-  reg:{},icons:{},heroView:(()=>{try{return localStorage.getItem('chameleon.heroView')==='portrait'?'portrait':'compact'}catch(e){return 'compact'}})(),hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
+  icons:{},heroView:(()=>{try{return localStorage.getItem('chameleon.heroView')==='portrait'?'portrait':'compact'}catch(e){return 'compact'}})(),hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
 const NAV=[['home','i-home'],['heroes','i-heroes'],['extras','i-extras'],['world','i-world'],['favs','i-star'],['sp'],['queue','i-queue'],['launch','i-rocket'],['presets','i-preset'],['settings','i-settings']];
 const NAVT={home:'home',heroes:'heroes',extras:'extras',world:'world',favs:'favs',queue:'selected',launch:'launchp',presets:'presets',settings:'settings'};
 
@@ -304,7 +304,10 @@ new QWebChannel(qt.webChannelTransport,ch=>{
       progress(m);toast(m,'ok','settings');return;
     }
     if(LANG==='ru'){
-      if(m.startsWith('Selected: ')){const name=m.slice(10);m='Выбрано — '+(S.reg[name]?nameOf(S.reg[name]):name)}
+      if(m.startsWith('Selected: ')){
+        const name=m.slice(10),card=document.querySelector('.page.on [data-act="pick"][data-n="'+CSS.escape(name)+'"]');
+        m='Выбрано — '+(card?.title||card?.querySelector('.choice-name')?.textContent||name)
+      }
       else if(m.startsWith('Removed: '))m='Предмет убран';
       else if(m.startsWith('Preset saved: '))m='Пресет сохранён — '+m.slice(14);
       else if(m.startsWith('Loaded preset: '))m='Пресет загружен — '+m.slice(15);

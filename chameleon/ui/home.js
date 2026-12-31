@@ -31,7 +31,6 @@ function drawFeatured(shuffle=false){
     S.featured=list;
     releaseGrid(g);
     g.innerHTML=list.map((x,i)=>{
-      S.reg[x.name]=x;
       const rarity=x.is_arcana?t('arcana'):x.is_persona?t('persona'):String(x.rarity||'').replace('rarity_','');
       return '<div class="fcard" tabindex="0" role="button" title="'+esc(nameOf(x))+'" style="--seq:'+i+';--fr:'+rc(x)+'" data-act="featured" data-n="'+esc(x.name)+'">'
         +'<span class="rar">'+esc(rarity.toUpperCase())+'</span>'+ph('item',x)

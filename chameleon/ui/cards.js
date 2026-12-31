@@ -11,7 +11,6 @@ function effectButton(it,ctx,i){
 }
 const isVoicePack=ctx=>ctx==='cat:announcers'||ctx==='cat:mega_kills';
 function card(it,ctx,i){
-  S.reg[it.name]=it;
   const sel=isSel(it.name),voice=isVoicePack(ctx);
   const snd=voice||ctx==='cat:music'?'<button type="button" class="play" aria-pressed="false" data-act="preview" data-n="'+esc(it.name)+'" title="'+esc(t(voice?'sampleVoice':'preview'))+'">'+ic('i-play','sm')+'</button>':'';
   if(it.presentation==='courier_effects'||it.presentation==='team_teleports')return effectButton(it,ctx,i);
@@ -60,7 +59,8 @@ function windowScreens(grid,items,ctx){
       const probe=grid.cloneNode(false);
       probe.removeAttribute('id');
       probe.style.cssText='position:absolute;visibility:hidden;width:'+grid.clientWidth+'px';
-      const samples=[items.findIndex(x=>!(x.styles?.length>1))];
+      const samples=[],regular=items.findIndex(x=>!(x.styles?.length>1));
+      if(regular>=0)samples.push(regular);
       items.forEach((x,i)=>{if(x.styles?.length>1)samples.push(i)});
       probe.innerHTML=samples.map(i=>card(items[i],ctx,i)).join('');
       for(const node of probe.children)node.style.gridColumn='1';
