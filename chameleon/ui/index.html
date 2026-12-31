@@ -313,13 +313,17 @@ new QWebChannel(qt.webChannelTransport,ch=>{
     }
     progress(m);
     if(/^(Error|Failed)/.test(m))toast(m,'err');
-    else if(/^(Done|Restored|Launching|Style|Исходные файлы)/.test(m))toast(m,'ok');
+    else if(/^(Restored|Launching|Style|Исходные файлы)/.test(m))toast(m,'ok');
     if(!S.ready)loadStatus(m);
   });
-  cham.applyResult.connect(ok=>{if(ok)cham.star_check().then(show=>{if(show)$('starbar').classList.add('on')});rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok);toast(ok?t('applied'):t('applyFail'),ok?'ok':'err');modPill();if(S.page==='settings')renderSettings();
-    /* an Apply that "succeeded" but left picks unbuilt is said out loud,
-       right here - not only in Settings > Build report */
-    if(ok)cham.get_build_report().then(s=>{const r=J(s)||{};const bad=(r.overrides||[]).filter(o=>o.error);if(bad.length)toast(t('someNotApplied',{n:bad.length}),'err')})});
+  cham.applyResult.connect(async ok=>{
+    const report=ok?(J(await cham.get_build_report())||{}):{};
+    const problems=report.problems||0;
+    if(ok&&!problems)cham.star_check().then(show=>{if(show)$('starbar').classList.add('on')});
+    rpcPage(S.page);$('applyBtn').disabled=false;povFinish(ok,problems);
+    toast(problems?t('someNotApplied',{n:problems}):t(ok?'applied':'applyFail'),ok&&!problems?'ok':'err');
+    modPill();if(S.page==='settings')renderSettings();
+  });
   cham.dbLoaded.connect(ok=>{if(ok){L.target=Math.max(L.target,96);onReady()}else{loadFinish(false)}});
   cham.iconReady.connect(onIconReady);
   cham.kineticsReady.connect(onKineticsReady);

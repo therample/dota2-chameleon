@@ -19,13 +19,14 @@ function onProgress(pct,stage,detail){
   const stepN=Math.max(0,STAGES.indexOf(stage))+1;$('povt').textContent=t('building')+' · '+t('stepOf',{n:stepN,m:STAGES.length});$('povd').textContent=detail||t('working');$('ptxt').textContent=detail||t('working');
   povSteps(stage,false);povSet(pct);
 }
-function povFinish(ok){
-  const o=$('pov');clearInterval(povTimer);o.classList.add('done');if(!ok)o.classList.add('err');
-  $('povt').textContent=ok?t('buildDone'):t('buildFail');
+function povFinish(ok,problems=0){
+  const o=$('pov');clearInterval(povTimer);o.classList.add('done');if(!ok||problems)o.classList.add('err');
+  $('povt').textContent=t(problems?'buildPartial':ok?'buildDone':'buildFail');
+  if(problems)$('povd').textContent=t('someNotApplied',{n:problems});
   if(ok){povSet(100);povSteps('register',true)}
   $('povtm').textContent=t('elapsed')+' '+((Date.now()-S.t0)/1000).toFixed(1)+'s';
   clearTimeout(povHide);
-  povHide=setTimeout(()=>o.classList.remove('on'),ok?1900:4200);
+  povHide=setTimeout(()=>o.classList.remove('on'),ok&&!problems?1900:4200);
 }
 function progress(msg){
   $('ptxt').textContent=msg;

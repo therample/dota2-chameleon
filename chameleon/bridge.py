@@ -699,7 +699,10 @@ class ChameleonBridge(QObject):
     @Slot(result=str)
     def get_build_report(self):
         """What the last Apply actually did, item by item (modifier counts, packed files, problems)."""
-        return json.dumps(getattr(self.applier, "last_report", {}) if self.applier else {}, default=str)
+        return json.dumps(self._report(), default=str)
+
+    def _report(self):
+        return self._previous_report if self.busy else getattr(self.applier, "last_report", {})
 
     @Slot(result=str)
     def get_item_languages(self):
@@ -882,12 +885,10 @@ class ChameleonBridge(QObject):
 
     @Slot(result=str)
     def get_pack_report(self):
-        if not self.applier:
-            return json.dumps({"items": {}, "total_files": 0, "total_kb": 0})
-        report = getattr(self.applier, "last_pack_report", {}) or {}
-        total_files = sum(r["files"] for r in report.values())
-        total_kb = sum(r["bytes"] for r in report.values()) / 1024
-        return json.dumps({"items": report, "total_files": total_files, "total_kb": round(total_kb, 1)})
+        report = self._report()
+        return json.dumps({"items": report.get("pack_items", {}), "total_files": report.get("total_files", 0),
+                           "packed_files": report.get("packed_files", 0),
+                           "total_kb": round(report.get("total_bytes", 0) / 1024, 1)})
 
     @Slot("QStringList")
     def discard_icon_requests(self, keys):
@@ -1028,6 +1029,8 @@ class ChameleonBridge(QObject):
         if automatic:
             if success:
                 self.save_config()
+                if self._report().get("problems"):
+                    self.statusChanged.emit("Error: partial auto re-apply - see Settings > Build report")
             else:
                 self.statusChanged.emit("Error: auto re-apply failed - open the app and press Apply")
         else:

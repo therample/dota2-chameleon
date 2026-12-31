@@ -35,6 +35,8 @@ function renderSettings(){
     const langs=[...new Set(['english',...J(r[4])])];
     const langOptions=langs.map(lang=>'<option value="'+esc(lang)+'"'+(lang===c.item_language?' selected':'')+'>'+esc(lang[0].toUpperCase()+lang.slice(1))+'</option>').join('');
     let rh='';
+    if(rep.error)rh+='<div class="rep"><span class="bad">'+esc(rep.error)+'</span></div>';
+    if(rep.total_files)rh+='<div class="rep">'+esc(t('reportFiles',{n:rep.total_files,m:rep.packed_files||0}))+'</div>';
     (rep.overrides||[]).forEach(o=>{
       const voice=rep.voices?.[String(o.key).split('::')[1]];
       const note=[voice?t('voiceDetails',voice):o.note,o.default_icon?t('defaultIconKept'):''].filter(Boolean).join(' · ');

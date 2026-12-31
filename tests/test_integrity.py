@@ -69,6 +69,24 @@ class BuildIntegrityTests(unittest.TestCase):
         self.assertEqual(self.ap.config["applied_sig"], signature)
         self.assertNotEqual(signature, self.db._game_signature())
 
+    def test_partial_report_is_consistent_across_restart_and_scoped_to_installation(self):
+        from chameleon.applier import SkinApplier
+        from chameleon.bridge import ChameleonBridge
+        bridge = ChameleonBridge()
+        self.ap.set_background(str(self.root / "missing.mp4"))
+        self.assertTrue(self.ap.commit())
+        self.assertEqual(self.ap.last_report["problems"], 1)
+        self.assertTrue(self.ap.last_report["background"]["error"])
+        bridge.applier = SkinApplier(self.root, self.db)
+        self.assertEqual(json.loads(bridge.get_build_report()), self.ap.last_report)
+        pack = json.loads(bridge.get_pack_report())
+        self.assertEqual((pack["total_files"], pack["packed_files"]), (1, 0))
+        self.assertGreater(pack["total_kb"], 0)
+        self.assertEqual(SkinApplier(self.root / "elsewhere", self.db).last_report, {})
+        path = self.root / "last_build_report.json"
+        path.write_text(json.dumps(dict(self.ap.last_report, overrides=[False])))
+        self.assertEqual(SkinApplier(self.root, self.db).last_report, {})
+
     def test_bad_requests_cannot_publish_empty_mods(self):
         self.assertTrue(self.ap.commit())
         old = self.ap.pak_path.read_bytes()
