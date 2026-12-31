@@ -218,7 +218,12 @@ class ChameleonBridge(QObject):
     def mark_db_ready(self):
         self._db_failed = False
         self._db_ready = True
+        if self._legacy_cursors():
+            self.statusChanged.emit("Error: legacy cursor backup")
         self._startup_repair()
+
+    def _legacy_cursors(self):
+        return bool(self.applier and self.applier.cursors.legacy_file.is_file() is True)
 
     @Slot(result=str)
     def get_heroes(self):
@@ -898,7 +903,8 @@ class ChameleonBridge(QObject):
         _, vpk, stale = self._injected_memo
         return json.dumps({"status": "ready", "items": getattr(self.database, "visible_count", len(self.database.items)),
                            "heroes": len(self.database.heroes), "vpk": vpk, "dota_path": self.config.get("dota_path", ""),
-                           "stale": stale, "enabled": self.get_mod_enabled(), "version": APP_VERSION})
+                           "stale": stale, "enabled": self.get_mod_enabled(), "version": APP_VERSION,
+                           "legacy_cursors": self._legacy_cursors()})
 
     def _is_stale(self) -> bool:
         """The mod is registered but Dota was updated since the last Apply -> it must be applied again."""
@@ -1116,7 +1122,11 @@ class ChameleonBridge(QObject):
         self._injected_memo = (0.0, False, False)
         if ok and self.window:
             self.window.save_config()
-        self.statusChanged.emit("Restored." if ok else "Error: restore failed. Close Dota 2 and retry.")
+        if ok:
+            self.statusChanged.emit("Error: legacy cursor backup" if self._legacy_cursors() else "Restored.")
+        else:
+            error = getattr(self.applier, "last_restore_error", "")
+            self.statusChanged.emit(f"Error: {error}" if error else "Error: restore failed. Close Dota 2 and retry.")
         return ok
 
     @Slot()
@@ -1186,6 +1196,9 @@ class ChameleonBridge(QObject):
     @Slot(result=str)
     def browse_dota_path(self):
         if not self.window or getattr(self.window, "_loading", False) is True:
+            return ""
+        if self._legacy_cursors():
+            self.statusChanged.emit("Error: legacy cursor backup")
             return ""
         p = QFileDialog.getExistingDirectory(self.window, "Select Dota 2 Directory")
         if not p:

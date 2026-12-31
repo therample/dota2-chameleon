@@ -230,6 +230,27 @@ class BuildIntegrityTests(unittest.TestCase):
         self.assertEqual((a.live / "extra.ani").read_bytes(), b"updated")
         self.assertTrue(a.state_file.is_file())
 
+    def test_legacy_cursor_backup_never_touches_another_game(self):
+        from chameleon.bridge import ChameleonBridge
+        from unittest.mock import Mock
+        cursor = self.ap.cursors
+        cursor.legacy_file.parent.mkdir(parents=True, exist_ok=True)
+        cursor.legacy_file.write_bytes(b'{"made":["arrow.bmp"],"backed":[]}')
+        cursor.live.mkdir(parents=True)
+        target = cursor.live / "arrow.bmp"
+        target.write_bytes(b"other game")
+        bridge = ChameleonBridge()
+        bridge.applier, bridge.database, bridge.window = self.ap, self.db, Mock()
+        events = []
+        bridge.statusChanged.connect(events.append)
+        self.assertTrue(bridge.restore_all())
+        self.assertEqual(events[-1], "Error: legacy cursor backup")
+        self.assertEqual(bridge.browse_dota_path(), "")
+        with self.assertRaises(ValueError):
+            cursor.install("valve/test")
+        self.assertEqual(target.read_bytes(), b"other game")
+        self.assertTrue(cursor.legacy_file.is_file())
+
     def test_partial_or_ambiguous_autoexec_blocks_are_never_removed(self):
         a = self.ap
         a.autoexec_path.parent.mkdir(parents=True)
