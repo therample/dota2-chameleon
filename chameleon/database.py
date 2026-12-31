@@ -27,6 +27,11 @@ def _cached_item(name: str, item_data: dict, strings: dict[str, str]) -> SkinIte
     if isinstance(used_by_all, str):  # legacy single-owner records
         used_by_all = [used_by_all] if used_by_all else []
     if (not isinstance(item_data.get("raw_item_data"), dict)
+            or type(item_data.get("id")) is not int
+            or any(not isinstance(item_data.get(k, ""), str)
+                   for k in ("item_slot", "item_type", "quality", "icon_path", "category"))
+            or not isinstance(item_data.get("styles", []), list)
+            or not isinstance(item_data.get("ability_overrides", []), list)
             or not isinstance(item_data.get("prefab"), str)
             or not isinstance(item_data.get("model_player"), str)
             or not isinstance(item_data.get("rarity", ""), str)
@@ -36,6 +41,9 @@ def _cached_item(name: str, item_data: dict, strings: dict[str, str]) -> SkinIte
         raise ValueError(f"Invalid cached item: {name}")
     styles = []
     for sd in item_data.get("styles", []):
+        if (not isinstance(sd, dict) or type(sd.get("style_id")) is not int
+                or not isinstance(sd.get("name", ""), str)):
+            raise ValueError(f"Invalid cached style: {name}")
         styles.append(StyleDefinition(
             style_id=sd.get("style_id", 0), name=sd.get("name", ""),
             model_player=sd.get("model_player", ""), asset=sd.get("asset", ""),
@@ -181,8 +189,31 @@ class SkinDatabase:
         self.filter_reasons: dict[str, str] = {}
         self._hero_picks: dict[str, list[SkinItem]] = {}
         self.visible_count = 0
+        self.source_signature: Optional[str] = None
+        self._loading_signature: Optional[str] = None
+        self._languages: Optional[List[str]] = None
 
     def initialize(self, progress_callback=None) -> bool:
+        generation = self._game_signature()
+        if self.source_signature is not None and generation != self.source_signature:
+            self._reset_catalog()
+        self._loading_signature = generation
+        if not self._initialize(progress_callback):
+            return False
+        if self._game_signature() != generation:
+            log.error("Game updated while loading the catalog. Restart Chameleon.")
+            return False
+        self.source_signature = generation
+        return True
+
+    def _reset_catalog(self):
+        language = self.item_language
+        generation = self._loading_signature
+        self.__init__(self.dota_path)
+        self.item_language = language
+        self._loading_signature = generation
+
+    def _initialize(self, progress_callback=None) -> bool:
         data = None
         if DATA_FILE.exists():
             try:
@@ -229,26 +260,24 @@ class SkinDatabase:
                         data = None
         if data is not None:
             if progress_callback: progress_callback("Loading cached database...")
-            self._ensure_vpks_loaded()  # catalog checks both halves of event teleport effects
-            if self._load_from_json(data) and len(self.items) > 0 and len(self.heroes) > 0:
-                data = None  # release transient dictionaries before indexing the catalog
-                log.info("Database JSON loaded")
-                if not self._ensure_items_game_in_cache():
-                    log.error("Current items_game.txt unavailable")
-                    return False
-                self._parse_localization()
-                self._parse_hero_models()
-                self._load_kinetic_modifiers()
-                self._build_dynamic_slot_map()
-                self._categorize_items()
-                self.resource_resolver = ResourceResolver(self.vpk_readers)
-                return True
-            # A corrupt record half-way through the JSON must not pollute the fresh parse.
-            self.items.clear()
-            self.heroes.clear()
-            self.localization.clear()
-            self.localization_en.clear()
-            self._cached_slot_map = None
+            try:
+                self._ensure_vpks_loaded()
+                if self._load_from_json(data) and self.items and self.heroes:
+                    data = None
+                    if not self._ensure_items_game_in_cache():
+                        log.error("Current items_game.txt unavailable")
+                        return False
+                    self._parse_localization()
+                    self._parse_hero_models()
+                    self._load_kinetic_modifiers()
+                    self._build_dynamic_slot_map()
+                    self._categorize_items()
+                    self.resource_resolver = ResourceResolver(self.vpk_readers)
+                    log.info("Database JSON loaded")
+                    return True
+            except (TypeError, ValueError, AttributeError, LookupError, RecursionError) as exc:
+                log.warning("Invalid cached catalog, rebuilding from game files: %s", exc)
+            self._reset_catalog()
             data = None
         if progress_callback: progress_callback("Parsing game files...")
         return self._parse_from_vpk(progress_callback)
@@ -321,12 +350,16 @@ class SkinDatabase:
     def available_languages(self) -> List[str]:
         """Languages that ship with the game (dota_<lang>.txt present)."""
         self._ensure_vpks_loaded()
+        if self._languages is not None:
+            return self._languages.copy()
         langs = set()
         for reader in self.vpk_readers:
             for fp in reader.files:
                 m = re.search(r"resource/localization/dota_([a-z_]+)\.txt$", fp)
                 if m:
                     langs.add(m.group(1))
+        if self.vpk_readers:
+            self._languages = sorted(langs)
         return sorted(langs)
 
     def _parse_localization(self):
@@ -455,19 +488,28 @@ class SkinDatabase:
             self._asset_modifiers_table = data.get("asset_modifiers_table") or {}
             self._cached_slot_map = data.get("slot_map") or {}
             for slots in self._cached_slot_map.values():
-                if not isinstance(slots, dict) or any(not isinstance(ids, list) for ids in slots.values()):
+                if not isinstance(slots, dict) or any(not isinstance(ids, list) or
+                        any(not isinstance(i, str) or not i.isdecimal() for i in ids) for ids in slots.values()):
                     return False
             self.item_sets = data.get("item_sets") or {}
-            if not isinstance(self.item_sets, dict) or not isinstance(self._asset_modifiers_table, dict):
+            if (not isinstance(self.item_sets, dict) or not isinstance(self._asset_modifiers_table, dict)
+                    or any(not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+                           for names in self.item_sets.values())):
                 return False
             self.localization = data.get("labels") or {}
             self.localization_en = data.get("labels_en") or self.localization
+            for table in (self.localization, self.localization_en, self.rarities, self.qualities):
+                if not isinstance(table, dict) or any(not isinstance(v, str) for v in table.values()):
+                    return False
             strings: dict[str, str] = {}
             for name, item_data in data.get("items", {}).items():
                 self.items[name] = (item_data if isinstance(item_data, SkinItem)
                                     else _cached_item(name, item_data, strings))
             for hero_name, hero_data in data.get("heroes", {}).items():
-                if not isinstance(hero_data.get("items"), list):
+                if (not isinstance(hero_data, dict) or not isinstance(hero_data.get("items"), list)
+                        or any(not isinstance(n, str) for n in hero_data["items"])
+                        or any(not isinstance(hero_data.get(k, ""), str)
+                               for k in ("display_name", "attribute", "icon_path"))):
                     return False
                 self.heroes[hero_name] = {
                     "name": hero_name, "display_name": hero_data.get("display_name", hero_name),
@@ -575,14 +617,17 @@ class SkinDatabase:
             if orphans:
                 items = orphans
         
-        rarities_data = root.get("rarities", {})
-        if isinstance(rarities_data, dict):
-            for rid, rinfo in rarities_data.items():
-                if isinstance(rinfo, dict): self.rarities[rid] = rinfo.get("name", "").lower()
-        qualities_data = root.get("qualities", {})
-        if isinstance(qualities_data, dict):
-            for qid, qinfo in qualities_data.items():
-                if isinstance(qinfo, dict): self.qualities[qid] = qinfo.get("name", "").lower()
+        for section, table in (("rarities", self.rarities), ("qualities", self.qualities)):
+            records = root.get(section)
+            if isinstance(records, dict):
+                for key, info in records.items():
+                    if not isinstance(info, dict):
+                        continue
+                    label = info.get("name") or key
+                    if isinstance(label, str) and label.strip() and not label.isdecimal():
+                        table[key] = label.lower()
+                        if str(info.get("value", "")).isdecimal():
+                            table[str(info["value"])] = label.lower()
         
         count = 0
         prefabs_data = root.get("prefabs", {})
@@ -1885,8 +1930,12 @@ class SkinDatabase:
         return getattr(self, "categories", {}).get(cat, {})
 
     def _save_json(self):
+        generation = self._game_signature()
+        if self._loading_signature is not None and generation != self._loading_signature:
+            log.warning("Game updated during catalog generation, discarding the cache")
+            return
         database = {
-            "meta": {"item_language": self.item_language, "game_sig": self._game_signature(), "generated": datetime.now().isoformat(), "total_items": len(self.items), "total_heroes": len(self.heroes), "version": APP_VERSION, "cache_format": CACHE_FORMAT},
+            "meta": {"item_language": self.item_language, "game_sig": generation, "generated": datetime.now().isoformat(), "total_items": len(self.items), "total_heroes": len(self.heroes), "version": APP_VERSION, "cache_format": CACHE_FORMAT},
             "rarities": self.rarities, "qualities": self.qualities, "heroes": self.heroes,
             "asset_modifiers_table": getattr(self, "_asset_modifiers_table", None) or {},
             "item_sets": getattr(self, "item_sets", None) or {},

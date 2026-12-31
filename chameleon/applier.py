@@ -430,41 +430,44 @@ class SkinApplier:
                 raise pickle.UnpicklingError("Expected plain item data")
 
         path = CACHE_DIR / "items_game.txt"
-        if not path.exists() and not self.database._ensure_items_game_in_cache():
+        if not self.database._ensure_items_game_in_cache():
             return None
-        try:
-            st = path.stat()
-            stamp = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            stamp = None
+        logical = "scripts/items/items_game.txt"
+        entry = next(r.files[logical] for r in self.database.vpk_readers if logical in r.files)
+        stamp = ("strict-1", entry["crc"], entry["length"] + len(entry["preload"]))
+
+        def checked(data):
+            root = data.get("items_game") if isinstance(data, dict) else None
+            if not isinstance(root, dict) or not isinstance(root.get("prefabs", {}), dict):
+                raise ValueError("Invalid items_game root or prefabs")
+            items = root.get("items")
+            if (not isinstance(items, dict) or not items
+                    or any(not isinstance(record, dict) for record in items.values())
+                    or any(str(item.item_id) not in items for item in self.database.items.values())):
+                raise ValueError("Incomplete items_game. Restart Chameleon to reload the catalog.")
+            return data, root, items, root.get("prefabs", {})
+
         snap = CACHE_DIR / "items_game_snapshot.bin"
-        if stamp is not None and snap.is_file():
+        if snap.is_file():
             try:
                 with snap.open("rb") as stream:
-                    disk_stamp, disk_tree = TreeReader(stream).load()
-                if (disk_stamp == stamp and isinstance(disk_tree, tuple) and len(disk_tree) == 4
-                        and all(isinstance(part, dict) for part in disk_tree)):
-                    return disk_tree
-                del disk_tree
+                    if TreeReader(stream).load() == stamp:
+                        return checked(TreeReader(stream).load())
             except Exception as exc:
                 log.warning("Ignoring unreadable item snapshot: %s", exc)
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        data = KeyValueParser(text).parse()
+        raw = path.read_bytes()
+        if zlib.crc32(raw) != entry["crc"]:
+            raise ValueError("items_game changed while loading")
+        text = raw.decode("utf-8-sig")
+        del raw
+        loaded = checked(KeyValueParser(text).parse(strict=True))
         del text
-        root = data.get("items_game", data)
-        items = root.get("items", {})
-        if not items:
-            # trimmed / hand-edited items_game.txt without the "items_game"/"items"
-            # wrappers: numeric root blocks are the items (see database._parse_items_game)
-            items = {k: v for k, v in root.items() if isinstance(root, dict)
-                     and k.isdigit() and isinstance(v, dict)}
-        loaded = (data, root, items, root.get("prefabs", {}))
-        if stamp is not None:
-            try:
-                with atomic_output(snap) as output:
-                    pickle.dump((stamp, loaded), output, pickle.HIGHEST_PROTOCOL)
-            except (OSError, pickle.PickleError, RecursionError) as exc:
-                log.warning("Skipping item snapshot: %s", exc)
+        try:
+            with atomic_output(snap) as output:
+                pickle.dump(stamp, output, pickle.HIGHEST_PROTOCOL)
+                pickle.dump(loaded[0], output, pickle.HIGHEST_PROTOCOL)
+        except (OSError, pickle.PickleError, RecursionError) as exc:
+            log.warning("Skipping item snapshot: %s", exc)
         return loaded
 
     @staticmethod
@@ -797,7 +800,7 @@ class SkinApplier:
                 log.warning("stock swap %s <- %s: the replacement could not be read", old_c, new_c)
         return out
 
-    def _generate_modified_items_game(self) -> Tuple[Optional[str], Dict[str, str]]:
+    def _generate_modified_items_game(self) -> Tuple[Optional[bytes], Dict[str, str]]:
         loaded = self._load_items_game()
         if not loaded:
             return None, {}
@@ -1189,8 +1192,8 @@ class SkinApplier:
         if hero_models:
             self._data_changed = True
         if not self._data_changed:
-            return "", {}  # Model-only swaps need no serialization of the entire item database.
-        return KeyValueWriter.write(data), self._patched_hero_files(hero_models)
+            return b"", {}  # Model-only swaps need no serialization of the entire item database.
+        return KeyValueWriter.write_bytes(data), self._patched_hero_files(hero_models)
 
     def _create_hero_default(self, items: dict, hero: str, slot: str, src: dict) -> str:
         self._data_changed = True
@@ -1493,7 +1496,14 @@ class SkinApplier:
             if progress_callback:
                 progress_callback(f"@@{pct}|{sid}|{detail}")
 
+        def check_generation():
+            signature = self.database._game_signature()
+            if self.database.source_signature is not None and signature != self.database.source_signature:
+                raise ValueError("Dota 2 changed. Restart Chameleon before applying the mod.")
+            return signature
+
         try:
+            generation = check_generation()
             stage("scan", 0, "Preparing")
             self._packed_resources.clear()
             self._data_changed = False
@@ -1508,7 +1518,7 @@ class SkinApplier:
                 return False
             builder = VPKBuilder()
             if self._data_changed:
-                builder.add_data(items_text.encode("utf-8"), "scripts/items/items_game.txt")
+                builder.add_data(items_text, "scripts/items/items_game.txt")
                 for path, text in extra_scripts.items():
                     builder.add_data(text.encode("utf-8"), path)
             else:
@@ -1580,6 +1590,8 @@ class SkinApplier:
                 builder.build_standalone(staged)
                 stage("write", 1, "Mod file written")
                 stage("register", 0, "Registering in gameinfo")
+                if check_generation() != generation:
+                    raise ValueError("Dota 2 changed during the build. Restart Chameleon.")
                 # The previous archive stays live until both registration and
                 # autoexec succeed. A locked target must not leave new settings behind.
                 off = Path(str(pak) + ".off")
@@ -1637,10 +1649,7 @@ class SkinApplier:
             msg = f"Done! {pak.name}: {len(builder._path_index)} files."
             if problems:
                 msg += f" {len(problems)} item(s) could not be applied - see Settings > Build report."
-            try:
-                self.config['applied_sig'] = self.database._game_signature()
-            except Exception:
-                pass
+            self.config["applied_sig"] = generation
             self._save_last_state()
             stage("register", 1, "Done")
             say(msg)
