@@ -176,18 +176,29 @@ class WebCache:
     What the disk remembers about a name: the URL its picture was last seen at, or that there
     was none (until the miss expires). Kept in one JSON file next to the icon pictures.
     """
+    MAX_ENTRIES = 4096
+    MAX_BYTES = 2 * 1024 * 1024
+
     def __init__(self, cache_file: Path):
         self.cache_file = Path(cache_file)
         try:
+            if self.cache_file.stat().st_size > self.MAX_BYTES:
+                raise ValueError("Oversized icon URL cache")
             data = json.loads(self.cache_file.read_text(encoding="utf-8"))
-            self.urls = data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
+            self.urls = dict(list(data.items())[-self.MAX_ENTRIES:]) if isinstance(data, dict) else {}
+        except (OSError, ValueError, RecursionError):
             self.urls = {}
 
     def _save(self):
         try:
             self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(self.cache_file, json.dumps(self.urls).encode("utf-8"))
+            while len(self.urls) > self.MAX_ENTRIES:
+                self.urls.pop(next(iter(self.urls)))
+            payload = json.dumps(self.urls).encode("utf-8")
+            while len(payload) > self.MAX_BYTES:
+                self.urls = dict(list(self.urls.items())[max(1, len(self.urls) // 4):])
+                payload = json.dumps(self.urls).encode("utf-8")
+            atomic_write(self.cache_file, payload)
         except OSError:
             pass
 

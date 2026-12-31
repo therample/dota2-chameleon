@@ -1,3 +1,4 @@
+import hashlib
 from collections import OrderedDict, deque
 from dataclasses import replace
 
@@ -58,10 +59,66 @@ class _Request:
     web_name: str
     mode: str = "local"   # local: disk then game, disk: cache only, game: VPK only, cdn: received payload
     payload: bytes = b""
+    source_id: str = ""
+
+    @property
+    def identity(self) -> str:
+        # Keep the WebChannel key stable while scoping the actual cache to the source.
+        name = "" if self.key == "item_kinetic_gem_icon" else self.name
+        fields = (self.source_id, self.profile, self.kind, self.key, name, self.path, self.web_name)
+        return hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
 
     @property
     def file(self) -> Path:
-        return ICONS_DIR / f"v9_{self.profile}_{self.key}.png"
+        return ICONS_DIR / f"v10_{self.identity}.png"
+
+
+_DISK_LIMIT = 256 * 1024 * 1024
+_DISK_AGE = 30 * 24 * 3600
+
+
+def _trim_icons(*, reserve=0, clear=False):
+    """Run on a worker. Ignore unrelated files and unpublished atomic writes."""
+    files = []
+    total = removed = 0
+    now = time.time()
+    for path in ICONS_DIR.glob("v*_*.png"):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            stat = path.stat()
+            files.append((stat.st_mtime, path, stat.st_size))
+            total += stat.st_size
+        except OSError:
+            continue
+    for stamp, path, size in sorted(files):
+        if not clear and now - stamp <= _DISK_AGE and total + reserve <= _DISK_LIMIT:
+            break
+        try:
+            path.unlink()
+            removed += 1
+            total -= size
+        except FileNotFoundError:
+            total -= size
+        except OSError as exc:
+            if clear:
+                raise
+            log.debug("Icon cache eviction: %s", exc)
+    return total, removed
+
+
+def _reader_stamp(readers):
+    parts = []
+    for reader in readers:
+        path = getattr(reader, "path", None)
+        if path is None:
+            continue
+        try:
+            stat = Path(path).stat()
+            parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
+        except OSError:
+            parts.append(str(path))
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
 def _resize_png(image: QImage, limit: int) -> bytes:
@@ -74,7 +131,7 @@ def _resize_png(image: QImage, limit: int) -> bytes:
     return b""
 
 
-def _prepare(job: _Request, data: bytes, from_disk=False) -> str:
+def _prepare(job: _Request, data: bytes, save, from_disk=False) -> str:
     """Validate cached files. Never resize or encode a matching PNG a second time."""
     if not data:
         return ""
@@ -87,7 +144,7 @@ def _prepare(job: _Request, data: bytes, from_disk=False) -> str:
     png = _resize_png(image, limit) if rewrite else data
     if png and (rewrite or not from_disk):
         try:
-            atomic_write(job.file, png)
+            save(job, png)
         except OSError as exc:
             log.debug("Icon cache write for %s: %s", job.key, exc)
     if job.size < min(limit, side):
@@ -98,8 +155,10 @@ def _prepare(job: _Request, data: bytes, from_disk=False) -> str:
 class _Worker(QThread):
     done = Signal(object, str, str)    # original request, source, ready-to-display base64
 
-    def __init__(self, readers):
+    def __init__(self, readers, generation=0):
         super().__init__()
+        self.generation = generation
+        self.disk_bytes = 0
         self.source = IconSource(readers)
         self.queue = deque()
         self.condition = threading.Condition()
@@ -110,8 +169,10 @@ class _Worker(QThread):
             self.queue.append(task)
             self.condition.notify()
 
-    def clear_queue(self, keys=None):
+    def clear_queue(self, keys=None, *, generation=None):
         with self.condition:
+            if generation is not None:
+                self.generation = generation
             if keys is None:
                 self.queue.clear()
                 return
@@ -126,27 +187,44 @@ class _Worker(QThread):
             self.queue.clear()
             self.condition.notify()
 
+    def _save(self, job, png):
+        if len(png) > _DISK_LIMIT:
+            return
+        if self.disk_bytes + len(png) > _DISK_LIMIT:
+            self.disk_bytes, _ = _trim_icons(reserve=max(_DISK_LIMIT // 10, len(png)))
+        with self.condition:
+            if not self.running or job.generation != self.generation:
+                return
+            if self.disk_bytes + len(png) <= _DISK_LIMIT:
+                atomic_write(job.file, png)
+                self.disk_bytes += len(png)
+
     def _read(self, job: _Request):
         if job.mode in ("disk", "local"):
             try:
                 with job.file.open("rb") as stream:
                     cached = stream.read(5 * 1024 * 1024 + 1)
-                encoded = _prepare(job, cached, from_disk=True) if len(cached) <= 5 * 1024 * 1024 else ""
+                encoded = _prepare(job, cached, self._save, from_disk=True) if len(cached) <= 5 * 1024 * 1024 else ""
             except OSError:
                 encoded = ""
             if encoded or job.mode == "disk":
                 return "disk", encoded
-        if job.mode == "cdn":
-            return "cdn", _prepare(job, job.payload)
+        if job.mode in ("cdn", "web"):
+            return job.mode, _prepare(job, job.payload, self._save)
         if job.kind == "hero":
             data = self.source.hero_icon(job.name)
         elif job.kind == "hero_portrait":
             data = self.source.hero_portrait_icon(job.name)
         else:
             data = self.source.item_icon(job.path, job.name)
-        return "vpk", _prepare(job, data)
+        return "vpk", _prepare(job, data, self._save)
 
     def run(self):
+        try:
+            self.disk_bytes, _ = _trim_icons()
+        except OSError as exc:
+            log.debug("Cannot inventory icon cache: %s", exc)
+            self.disk_bytes = _DISK_LIMIT
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: not self.running or self.queue)
@@ -159,6 +237,7 @@ class _Worker(QThread):
                 log.exception("Could not decode icon %s", job.key)
                 source, encoded = "error", ""
             self.done.emit(job, source, encoded)
+            del job, encoded
 
 
 def _limit_reply(reply: QNetworkReply, limit: int):
@@ -197,6 +276,7 @@ class _WebFetch:
         self.name = ""
         self.hit_url = ""                   # the URL a picture actually came from (remembered)
         self.answered = False               # did any source of this key really answer?
+        self.decoding = False
         self.reply: Optional[QNetworkReply] = None
         self.timer = QTimer()               # parentless: self.timer keeps it alive
         self.timer.setSingleShot(True)
@@ -227,6 +307,7 @@ class _WebFetch:
         self.hit_url = ""
         self.answered = False
         self.asked.clear()
+        self.decoding = False
         if self.reply is not None:
             reply, self.reply = self.reply, None
             reply.abort()
@@ -234,7 +315,7 @@ class _WebFetch:
 
     # ---- the ask loop
     def _tick(self):
-        if self.reply is not None:          # finished() schedules the next request
+        if self.reply is not None or self.decoding:
             return
         if not self.steps:
             if self.key:
@@ -328,12 +409,32 @@ class _WebFetch:
     def _store(self, data: bytes) -> bool:
         if looks_like_stub(data):
             return False                                    # a 1-pixel / empty answer is no picture
-        if self.hub._store_web(self.key, data):
+        job = self.hub.pending.get(self.key)
+        if job is None or self.hub.worker is None:
+            return False
+        self.decoding = True
+        self.hub.submit(replace(job, mode="web", payload=data))
+        return True
+
+    def decoded(self, success):
+        self.decoding = False
+        if success:
             if self.hit_url:
-                self.cache.remember_url(self.name, self.hit_url)   # refetched straight next time
+                self.cache.remember_url(self.name, self.hit_url)
             self._done()
-            return True
-        return False
+        else:
+            fx = fill_variant(self.hit_url)
+            if fx:
+                self.steps.insert(0, (fx, BROWSER_UA, "raw"))
+            self.timer.start(self.PIC_GAP)
+
+    def cancel_current(self):
+        if self.reply is not None:
+            reply, self.reply = self.reply, None
+            reply.abort()
+        self.decoding = False
+        self.timer.stop()
+        self._done()
 
     def _done(self):
         self.asked.discard(self.key)
@@ -371,6 +472,9 @@ class _Hub(QObject):
         self.nam = QNetworkAccessManager(self)
         self.replies: Dict[str, QNetworkReply] = {}
         self.generation = 0
+        self.source_id = ""
+        self.clearing = False
+        self.retiring: List[_Worker] = []
         self.source = "auto"
         self.item_source = "auto"
         self.item_field = "inventory"
@@ -391,27 +495,19 @@ class _Hub(QObject):
             self.replies.pop(key).abort()
         self.web.clear()
         if self.worker:
-            self.worker.clear_queue()
+            self.worker.clear_queue(generation=self.generation)
+
+    @Slot()
+    def release_finished(self):
+        self.retiring = [worker for worker in self.retiring if not worker.isFinished()]
 
     def remember(self, job: _Request, encoded: str):
-        at = (job.key, job.size)
+        at = (job.identity, job.size)
         self.cache_size -= len(self.b64.pop(at, ""))
         self.b64[at] = encoded
         self.cache_size += len(encoded)
         while len(self.b64) > self.B64_KEEP or self.cache_size > self.B64_BYTES:
             self.cache_size -= len(self.b64.popitem(last=False)[1])
-
-    def _store_web(self, key: str, data: bytes) -> bool:
-        # The market fetcher checks one answer at a time and may need to
-        # retry a different source immediately if the picture is corrupt.
-        job = self.pending.get(key)
-        if job is None:
-            return False
-        encoded = _prepare(job, data)
-        if not encoded:
-            return False
-        self.on_worker_done(job, "web", encoded)
-        return True
 
     def miss(self, key: str):
         if self.pending.pop(key, None) is not None:
@@ -420,6 +516,8 @@ class _Hub(QObject):
 
     def submit(self, job: _Request):
         self.pending[job.key] = job
+        if self.clearing:
+            return
         if self.worker:
             self.worker.add(job)
         else:
@@ -430,6 +528,11 @@ class _Hub(QObject):
         key = job.key
         if job.generation != self.generation or self.pending.get(key) is not job:
             return
+        if job.mode == "web":
+            self.web.decoded(bool(encoded))
+            if not encoded:
+                self.pending[key] = replace(job, mode="disk", payload=b"")
+                return
         if encoded:
             self.stats["from_" + source] += 1
             self.pending.pop(key)
@@ -476,7 +579,7 @@ class _Hub(QObject):
             elif self.worker:
                 self.submit(replace(job, mode="cdn", payload=data))
             else:
-                self.on_worker_done(job, "cdn", _prepare(job, data))
+                self.miss(job.key)
         reply.finished.connect(finished)
 
 
@@ -516,6 +619,9 @@ class IconManager:
         if not keys:
             return
         dropped = hub.worker.clear_queue(keys) if hub.worker else set()
+        if hub.web.key in keys:
+            dropped.add(hub.web.key)
+            hub.web.cancel_current()
         if hub.web.queue:
             dropped.update(key for key, _ in hub.web.queue if key in keys)
             hub.web.queue = deque(task for task in hub.web.queue if task[0] not in dropped)
@@ -527,26 +633,45 @@ class IconManager:
             hub.pending.pop(key, None)
 
     @classmethod
-    def clear_disk_cache(cls) -> int:
+    def begin_clear(cls):
         hub = cls._hub()
         hub.reset()
-        n = 0
-        for f in ICONS_DIR.glob("v*_*.png"):
-            try:
-                f.unlink()
-                n += 1
-            except OSError:
-                pass
-        return n
+        hub.clearing = True
+        hub.web.cache.urls.clear()
+        for key in hub.stats:
+            hub.stats[key] = 0
+
+    @staticmethod
+    def purge_files() -> int:
+        (ICONS_DIR / "market_urls.json").unlink(missing_ok=True)
+        return _trim_icons(clear=True)[1]
+
+    @classmethod
+    def end_clear(cls):
+        hub = cls._hub()
+        hub.clearing = False
+        for job in list(hub.pending.values()):
+            hub.submit(job)
+
+    @classmethod
+    def clear_disk_cache(cls) -> int:
+        cls.begin_clear()
+        try:
+            return cls.purge_files()
+        finally:
+            cls.end_clear()
 
     @classmethod
     def set_vpk_readers(cls, readers: List[VPKReader]):
         hub = cls._hub()
-        if hub.worker and hub.worker.source.readers != readers:
-            cls.stop_worker()
+        stamp = _reader_stamp(readers)
+        if hub.worker and (hub.worker.source.readers != readers or hub.source_id != stamp):
+            cls.stop_worker(timeout_ms=0)
         if readers and hub.worker is None:
-            hub.worker = _Worker(readers)
+            hub.source_id = stamp
+            hub.worker = _Worker(readers, hub.generation)
             hub.worker.done.connect(hub.on_worker_done)
+            hub.worker.finished.connect(hub.release_finished)
             hub.worker.start()
 
     @classmethod
@@ -555,13 +680,20 @@ class IconManager:
         return dict(h.stats, source=h.source, cast=False, pending=len(h.pending), cache_bytes=h.cache_size)
 
     @classmethod
-    def stop_worker(cls):
-        if cls.hub:
-            cls.hub.reset()
-            if cls.hub.worker:
-                cls.hub.worker.stop()
-                cls.hub.worker.wait()
-                cls.hub.worker = None
+    def stop_worker(cls, timeout_ms=1000) -> bool:
+        hub = cls.hub
+        if hub is None:
+            return True
+        if hub.worker:
+            hub.reset()
+            hub.worker.stop()
+            hub.retiring.append(hub.worker)
+            hub.worker = None
+        deadline = time.monotonic() + timeout_ms / 1000
+        for worker in list(hub.retiring):
+            if worker.wait(max(0, int((deadline - time.monotonic()) * 1000))):
+                hub.retiring.remove(worker)
+        return not hub.retiring
 
     @classmethod
     def request(cls, kind: str, name: str, icon_path: str = "", size: int = 128,
@@ -580,15 +712,20 @@ class IconManager:
         else:
             key = key or ("item_" + re.sub(r"[^a-zA-Z0-9_]", "_", name))
         size = min(max(int(size), 1), 1024 if kind == "art" else 256)
-        got = hub.b64.get((key, size))
+        disk_first = ((kind == "hero" and hub.source == "cdn") or
+                      (kind == "item" and hub.item_source == "web" and not kinetic))
+        job = _Request(hub.generation, hub.profile, key, size, kind, name, icon_path,
+                       "" if kinetic else web_name, mode="disk" if disk_first else "local", source_id=hub.source_id)
+        at = job.identity, size
+        pending = hub.pending.get(key)
+        if pending and pending.identity != at[0]:
+            cls.discard_requests({key})
+            hub.pending.pop(key, None)
+        got = hub.b64.get(at)
         if got:
-            hub.b64.move_to_end((key, size))
+            hub.b64.move_to_end(at)
             return key, got
         if key not in hub.pending:
             hub.stats["requested"] += 1
-            disk_first = ((kind == "hero" and hub.source == "cdn") or
-                          (kind == "item" and hub.item_source == "web" and not kinetic))
-            job = _Request(hub.generation, hub.profile, key, size, kind, name,
-                           icon_path, web_name, mode="disk" if disk_first else "local")
             hub.submit(job)
         return key, KINETIC_GEM_ICON_B64 if kinetic else ""
