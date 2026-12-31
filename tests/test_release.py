@@ -55,6 +55,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(bad, {"teleport_tab": "teleport_effects", "bg_blur": 0, "bg_dim": 90,
                                "launch_presets": [], "favorites": ["A"]})
 
+    def test_settings_are_transactional_and_blocked_while_building(self):
+        from chameleon.bridge import ChameleonBridge
+        bridge = ChameleonBridge()
+        bridge.applier = Mock(pack_resources=True)
+        bridge.window = Mock()
+        bridge.config.update(pack_mode="minimal", pack_resources=True)
+        bridge.busy = True
+        self.assertFalse(bridge.set_option("pack_mode", "full"))
+        self.assertEqual(bridge.config["pack_mode"], "minimal")
+        bridge.window.save_config.assert_not_called()
+        bridge.busy = False
+        bridge.window.save_config.return_value = False
+        self.assertFalse(bridge.set_option("pack_resources", "false"))
+        self.assertTrue(bridge.config["pack_resources"])
+        self.assertTrue(bridge.applier.pack_resources)
+        bridge.window.save_config.return_value = True
+        self.assertTrue(bridge.set_option("pack_resources", "false"))
+        self.assertFalse(bridge.applier.pack_resources)
+
     def test_save_failure_keeps_previous_profile(self):
         store = Mock(config={"language": "ru"})
         write = self.window.ChameleonWindow.save_config

@@ -59,7 +59,7 @@ class ChameleonBridge(QObject):
     kineticsReady = Signal(str, str)
     progressChanged = Signal(int, str, str)
     launchResult = Signal(bool)
-    _repairSaved = Signal()
+    _applyFinished = Signal(bool)
     _kineticsComputed = Signal(str, str)        # internal: worker thread -> GUI thread
 
     def __init__(self, parent=None):
@@ -80,7 +80,8 @@ class ChameleonBridge(QObject):
         self._kinetics_attempted: set = set()
         self._kinetics_thread: Optional[threading.Thread] = None
         self._stopping = threading.Event()
-        self._repairSaved.connect(self.save_config)
+        self._applyFinished.connect(self._finish_apply)
+        self._previous_report = {}
         self._kineticsComputed.connect(self._on_kinetics_computed)
         self._voice_previews = {}
         self._category_cache = {}
@@ -188,18 +189,7 @@ class ChameleonBridge(QObject):
                     and self.applier.has_selection()):
                 self.statusChanged.emit("Dota 2 was updated - re-applying your picks against the "
                                         "new game files...")
-                self.busy = self._auto_applying = True
-                def reapply():
-                    try:
-                        if not self.applier.commit():
-                            raise RuntimeError("Build failed")
-                        self._repairSaved.emit()
-                    except Exception as ex:
-                        log.error("auto re-apply failed: %s", ex)
-                        self.statusChanged.emit("Auto re-apply failed - open the app and press Apply")
-                    finally:
-                        self.busy = self._auto_applying = False
-                threading.Thread(target=reapply, daemon=True).start()
+                self._begin_apply(automatic=True)
         except Exception as ex:
             log.warning("startup repair: %s", ex)
 
@@ -413,6 +403,8 @@ class ChameleonBridge(QObject):
         except OSError as exc:
             log.error("Could not switch mod: %s", exc)
             ok = False
+        if ok:
+            self._injected_memo = (0.0, False, False)
         self.statusChanged.emit(("Selected: mod switched on" if on else "Selected: mod switched off") if ok else "Failed: cannot switch mod. Close Dota 2 and check game files or re-apply.")
         return ok
 
@@ -985,9 +977,16 @@ class ChameleonBridge(QObject):
             self.statusChanged.emit("Error: build busy or folder change pending restart")
             self.applyResult.emit(False)
             return
+        self._begin_apply(automatic=False)
+
+    def _begin_apply(self, *, automatic):
         self.busy = True
-        self.applier.config = self.config
-        self.statusChanged.emit("Applying changes...")
+        self._auto_applying = automatic
+        self._previous_report = getattr(self.applier, "last_report", {})
+        # Workers use a stable snapshot. Only the two build results are copied back.
+        self.applier.config = dict(self.config)
+        if not automatic:
+            self.statusChanged.emit("Applying changes...")
         def apply_thread():
             def cb(msg):
                 if msg.startswith("@@"):
@@ -1002,24 +1001,37 @@ class ChameleonBridge(QObject):
             old_switch = sys.getswitchinterval()
             sys.setswitchinterval(0.0005)             # the build is pure Python: let the window thread run often, or the progress card freezes
             try:
-                success = self.applier.commit(progress_callback=cb)
+                success = self.applier.commit() if automatic else self.applier.commit(progress_callback=cb)
             except Exception:
                 log.exception("Unexpected build failure")
                 success = False
             finally:
                 sys.setswitchinterval(old_switch)
-                self.busy = False
-            self._injected_memo = (0.0, False, False)
-            self.applyResult.emit(success)         # the state pill must re-read the disk now
-            # the background failing must be SAID, not silently swallowed (the menu then just
-            # keeps the last game, and the user has no idea why)
-            try:
-                bg = getattr(self.applier, "background_builder", None)
-                if bg is not None and bg.background_path and bg.last_error:
-                    self.statusChanged.emit(f"Error: background not applied - {bg.last_error}")
-            except Exception:
-                pass
-        threading.Thread(target=apply_thread, daemon=True).start()
+            self._applyFinished.emit(success)
+        try:
+            threading.Thread(target=apply_thread, daemon=True, name="apply").start()
+        except RuntimeError as ex:
+            log.error("Cannot start build: %s", ex)
+            self._finish_apply(False)
+
+    @Slot(bool)
+    def _finish_apply(self, success):
+        automatic = self._auto_applying
+        if success:
+            for key in RUNTIME_KEYS:
+                if key in self.applier.config:
+                    self.config[key] = self.applier.config[key]
+        self.applier.config = self.config
+        self._previous_report = {}
+        self._injected_memo = (0.0, False, False)
+        self.busy = self._auto_applying = False
+        if automatic:
+            if success:
+                self.save_config()
+            else:
+                self.statusChanged.emit("Error: auto re-apply failed - open the app and press Apply")
+        else:
+            self.applyResult.emit(success)
 
     def path_pending(self):
         return bool(self.applier and self.config.get("dota_path")
@@ -1068,17 +1080,28 @@ class ChameleonBridge(QObject):
             return
         self.statusChanged.emit(f"Cleared {count} cache files")
 
-    @Slot(str, str)
+    @Slot(str, str, result=bool)
     def set_option(self, key, value):
-        """Use the same options for the settings page and saved profiles."""
+        """Persist a validated setting before applying any side effects."""
+        if self.busy:
+            self.statusChanged.emit("Error: wait for the current build")
+            return False
         if key in SWITCHES and value in ("true", "false"):
-            self.config[key] = value == "true"
+            updated = value == "true"
         elif key in CHOICES and value in CHOICES[key]:
-            self.config[key] = value
+            updated = value
         elif key == "item_language" and re.fullmatch(r"[a-z_]{3,20}", value or ""):
-            self.config[key] = value
+            updated = value
         else:
-            return
+            return False
+        previous = self.config.get(key)
+        self.config[key] = updated
+        if self.window and self.window.save_config() is False:
+            if previous is None:
+                self.config.pop(key, None)
+            else:
+                self.config[key] = previous
+            return False
         if key == "pack_resources" and self.applier:
             self.applier.pack_resources = self.config[key]
         if key == "discord_rpc":
@@ -1091,10 +1114,9 @@ class ChameleonBridge(QObject):
                                   self.config.get("icon_field", "inventory"))
         if key == "patch_signatures" and self.applier:
             self.applier.gameinfo.sign = (value == "true")
-        if self.window and self.window.save_config() is False:
-            return
         if key != "teleport_tab":
             self.statusChanged.emit("Settings saved")
+        return True
 
     @Slot(str)
     def set_launch_params(self, params):
