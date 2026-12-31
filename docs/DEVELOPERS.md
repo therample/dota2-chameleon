@@ -7,10 +7,8 @@ This page is for people who want to look inside Chameleon, or add something. Nor
 1. **Read** – `items_game.txt`, hero files and the language files are read from the game's VPK archives.
 2. **Choose** – every choice is stored as an override: `hero::<hero>::<slot>`, `gem::<hero>::socket`,
    `cat::<category>::<prefab>`.
-3. **Build** – the game equips *default* items, so a default item keeps its identity (id, name, slot, hero) and takes everything
-   else from the chosen item. Effects live in repeated `asset_modifier` blocks (the parser keeps every one). Style and
-   ability-slot gating keys are flattened so the effects work on the default item.
-4. **Write** – one `pak01_dir.vpk` in the mod folder (`items_game.txt`, hero files, replaced particles / river / menu files).
+3. **Build** – the default slot retains its ID, internal name and owner. Resolve prefabs and the selected style before copying display fields. Simple stock-path swaps use `stock_display`. Complex items retain their effects in repeated `asset_modifier` blocks.
+4. **Write** – stage and validate one `pak01_dir.vpk` in the mod folder. Include `scripts/items/items_game.txt` only if definitions change. File-only overrides can omit it. See [build checks and resource limits](ARCHITECTURE.md#building-and-restoring-a-mod).
 5. **Register** – add a marked search path in `gameinfo_branchspecific.gi`. The legacy integrity-file option defaults to off for new profiles. Restore removes managed files, leaves unrelated files alone and clears the active selection.
 
 Effects and units without a default item: by default a **base item is created in the equipped slot** (this is what shows in the Dota
@@ -45,6 +43,8 @@ Music packs are recognised by the folders under `soundevents/music` that exist i
 | `chameleon/gameinfo.py`, `cursors.py` | registration, cleanup and cursor backups |
 | `chameleon/vtex.py`, `iconsrc.py`, `icons.py` | texture decoder, icon lookup, icon manager |
 | `chameleon/bridge.py`, `window.py` | Qt ⇄ page bridge, window |
+| `chameleon/jobs.py`, `cleanup.py` | cancellable previews, cache size and maintenance |
+| `chameleon/rpc.py` | optional Discord worker and IPC event loop |
 | `chameleon/ui/` | HTML shell, page scripts, translations, styles and bundled fonts |
 | `chameleon/diagnose.py` | command line inspector |
 

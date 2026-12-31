@@ -41,10 +41,24 @@ Game VPKs ──► database.py ──► picks (active_overrides) ──► app
   smallest-first, so mip 0's compressed size is the LAST entry of the sizes list.
 
 
+## Building and restoring a mod
+
+The loader captures the game archive generation. The builder checks it again before reading and publishing, validates the cached text against the VPK entry CRC and verifies the checksum of its parsed snapshot. A strict KeyValues read must return a complete item tree with the catalog IDs. A changed installation requires a fresh catalog. This build uses `scripts/items/items_game.txt` when item definitions change. It reuses the game's localization tokens and does not ship replacement language dictionaries.
+
+For a simple wearable, `stock_display` keeps the default ID, internal name, slot, owners and attachment rules. It copies the resolved style's display token, rarity, quality, type, description and available inventory image independently of the model file swap. Complex items keep their visual modifiers. A missing required model skips the affected pick and appears in **Last result**.
+
+The builder checks the staged VPK v2 directory, entry ranges, CRCs and three MD5 fields before registration. A failed or empty build leaves the last archive in place. A partial build lists the skipped changes. The report in `cache/last_build_report.json` distinguishes total archive entries from collected dependencies. It is reused only for the matching installation.
+
+Registration and loose cursor writes are rolled back together on handled publication, pause, resume or restore errors. Cursor manifests in `backups/cursor/<installation digest>/installed.json` track original and installed file digests. Restore refuses to overwrite an external change. A legacy manifest without an installation identifier must be handled in its original installation.
+
 ## Resource lifetime
 
 The VPK directory stores normalized UTF-8 paths, binary entry metadata and 32-bit offsets in separate packed buffers. A hash lookup always compares the complete path, even during table growth. Only requested entries become Python dictionaries. Archive scans decode at most 1,024 paths per batch. Streaming extraction verifies the CRC before replacing the destination. The cache remains ordinary JSON. New writers separate batches with line breaks to limit temporary buffers and retain support for older profiles.
 
 The loading screen grid mounts the visible rows and a short margin. One measurement pass accounts for style buttons and density changes. The UI releases object URLs on eviction or cache reset. The Python cache bounds encoded images to 16 MiB and the browser cache bounds PNG blobs to 12 MiB. These limits exclude decoded textures and browser internals.
 
-The loader publishes the completed database on the Qt thread. Closing during loading cancels at the next stage boundary. Builds serialize writes and keep the previous archive until registration succeeds. A damaged profile suspends automatic game changes until the user chooses the installation and the original settings have been backed up.
+The loader prepares the language list and cursor index before handing the catalog and builder to Qt. A serial worker handles previews, cache sizing and cleanup. New preview requests supersede older ones. Web and game thumbnails share a decoder. The disk cache keys include the texture identity and source generation. The PNG budget is 256 MiB with a 30-day age limit, and the URL cache has its own 2 MiB limit. A reset invalidates queued and in-flight writes.
+
+Dependency walks share a visited set, a 32 MiB read cache and a 1 GiB payload budget per build. The sound bank cache holds up to 16 MiB. Binary KV3 readers bound the decoded bytes and node count. The KeyValues writer streams batches of 2,048 lines into a byte buffer.
+
+The Qt thread publishes completed builds and saves the updated selection. Closing during loading cancels at a stage boundary. The window stays alive until its workers exit. A damaged profile suspends automatic game changes until the user chooses the installation and the original settings have been backed up.
