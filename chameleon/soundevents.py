@@ -5,7 +5,9 @@ rules to match equivalent calls, leaving the rules and speaker identities intact
 The stock bank keeps its own event names, including calls a pack does not cover.
 """
 import logging
-from collections import defaultdict
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from .kv3bin import (KV3Block, KV3Error, Node, kv3_read, kv3_write, num_of, resource_data,
@@ -483,9 +485,15 @@ def build_pack_script(stock_bytes: Optional[bytes], pack_bytes: bytes, pack_scri
 class SoundEventIndex:
     """Reads and caches compiled sound-event scripts out of the game's VPKs."""
 
+    MAX_BYTES = 16 * 1024 * 1024
+    RETRY_SECONDS = 1.0
+
     def __init__(self, readers):
-        self.readers = readers
-        self._cache: Dict[str, Optional[bytes]] = {}
+        self.readers = tuple(readers)
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._retry: OrderedDict[str, float] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
         self._folders = None
 
     def recordings(self, stem):
@@ -502,15 +510,33 @@ class SoundEventIndex:
         low = str(path).replace("\\", "/").strip("/").lower()
         if low.endswith((".vsndevts", ".vrr")):
             low += "_c"
-        if low in self._cache:
-            return self._cache[low]
-        data = None
-        for r in self.readers:
-            if low in r.files:
-                data = r.extract_to_bytes(low)
-                break
-        self._cache[low] = data
-        return data
+        with self._lock:
+            if low in self._cache:
+                self._cache.move_to_end(low)
+                return self._cache[low]
+            if time.monotonic() < self._retry.get(low, 0):
+                return None
+            reader = next((r for r in self.readers if low in r.files), None)
+            if reader is None:
+                return None
+            try:
+                data = reader.extract_to_bytes(low)
+            except OSError as ex:
+                log.warning("Sound bank %s: %s", low, ex)
+                data = None
+            if not data:
+                self._retry[low] = time.monotonic() + self.RETRY_SECONDS
+                self._retry.move_to_end(low)
+                if len(self._retry) > 256:
+                    self._retry.popitem(last=False)
+                return None
+            self._retry.pop(low, None)
+            if len(data) <= self.MAX_BYTES:
+                while self._bytes + len(data) > self.MAX_BYTES:
+                    self._bytes -= len(self._cache.popitem(last=False)[1])
+                self._cache[low] = data
+                self._bytes += len(data)
+            return data
 
 
 def pack_scripts_of(mods: List[dict]) -> List[str]:
