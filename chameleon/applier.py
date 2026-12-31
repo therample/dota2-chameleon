@@ -190,6 +190,21 @@ class SkinApplier:
                 del self.active_overrides[k]
                 self.disabled.discard(k)
 
+    def _active_personas(self) -> dict:
+        return {hero: info for hero, info in self.persona_parts.items()
+                if info["persona"] in self.active_overrides and info["persona"] not in self.disabled}
+
+    def effective_picks(self) -> dict:
+        """A disabled selector also suspends its own unmodified parts."""
+        active = self._active_personas()
+        suspended = {k for h, info in self.persona_parts.items() if h not in active
+                     for k, n in info.get("items", {}).items() if self.active_overrides.get(k) == n}
+        return {k: n for k, n in self.active_overrides.items() if k not in self.disabled and k not in suspended}
+
+    def has_selection(self) -> bool:
+        return bool(self.effective_picks() or self.gem_colors or self.river_color_builder.color
+                    or self.background_builder.background_path)
+
     def on_removed(self, key: str):
         """Called after a pick is removed: the parts of a persona leave with it."""
         for hero, info in list(self.persona_parts.items()):
@@ -506,6 +521,35 @@ class SkinApplier:
         index = self._base_index()
         return bool(path) and any(index.resolve(f"panorama/images/{path}{suffix}.vtex")
                                   for suffix in ("_png", "_jpg", ""))
+
+    def _validate_wearable(self, src: dict, original: dict, details: dict) -> str:
+        """Validate a resolved hero pick before registering any of its swaps."""
+        for field, names in (("item_rarity", self.database.rarities), ("item_quality", self.database.qualities)):
+            value = src.get(field)
+            if isinstance(value, str) and value.isdecimal() and names.get(value):
+                src[field] = names[value]
+        token = src.get("item_name")
+        if isinstance(token, str) and token.startswith("#") and self.database.localization:
+            if not (self.database.localization.get(token[1:]) or self.database.localization_en.get(token[1:])):
+                details["warning"] = f"No localization for {token}"
+        model = src.get("model_player")
+        if not model or not self.database.vpk_readers:
+            return ""
+        if not isinstance(model, str):
+            return "Invalid model_player"
+        idx = self._base_index()
+        if idx.read(model):
+            return ""
+        base = original.get("model_player")
+        # Older style tables sometimes omit a directory (e.g. definition 6742).
+        # Never silently replace a distinct model variant by a different style.
+        if (isinstance(base, str) and base != model
+                and normalise_path(base).split("/")[-1] == normalise_path(model).split("/")[-1]
+                and idx.read(base)):
+            src["model_player"] = base
+            details["warning"] = f"Style path unavailable, using the item's model: {base}"
+            return ""
+        return f"Missing or unreadable item model: {model}"
 
     # ---- stock paths: keep models after a reconnect (technique of Dota2 Mod Manager) ----
     # The server names the STOCK model paths; after a reconnect the client only loads those. So the chosen model is written under
@@ -829,14 +873,16 @@ class SkinApplier:
         # DEFAULT PART for that slot instead of the stock default. Mapped up front so the parts
         # the persona brought with it can step aside for the user's own pick of the same slot.
         claim: Dict[str, Dict[str, str]] = {}      # hero -> {persona part slot -> base slot key}
-        for key in list(self.active_overrides):
+        personas = self._active_personas()
+        picks = self.effective_picks()
+        for key in picks:
             p = key.split("::")
             if p[0] not in ("hero", "bugged") or len(p) < 3 or key in self.disabled:
                 continue
             hero, slot = p[1], p[2]
             if slot in (CARRIER_SLOT, "persona_selector") or is_persona_part_slot(slot):
                 continue
-            info = self.persona_parts.get(hero)
+            info = personas.get(hero)
             if not info:
                 continue
             hit = resolver.persona_slot_ids(hero, slot, info.get("number", 1))
@@ -853,9 +899,7 @@ class SkinApplier:
             report.append(entry)
             self._final_sources.append((item_name, src, short))
 
-        for key, item_name in list(self.active_overrides.items()):
-            if key in self.disabled:
-                continue
+        for key, item_name in picks.items():
             parts = key.split("::")
             kind = parts[0]
             if kind == "kinetic":
@@ -884,9 +928,14 @@ class SkinApplier:
             if src is None:
                 report.append({"key": key, "item": item_name, "error": "item not found in items_game"})
                 continue
-            src = self._prune_model_swaps(src, parts[1] if kind in ("hero", "bugged", "gem") and len(parts) > 1 else None)
             item = self.database.items.get(item_name)
             extra_info: dict = {}
+            if kind in ("hero", "bugged") and item:
+                error = self._validate_wearable(src, items[str(item.item_id)], extra_info)
+                if error:
+                    report.append({"key": key, "item": item_name, "error": error})
+                    continue
+            src = self._prune_model_swaps(src, parts[1] if kind in ("hero", "bugged", "gem") and len(parts) > 1 else None)
 
             if kind in ("hero", "bugged") and len(parts) >= 3 and item and item.is_persona and parts[2] in ("persona", "persona_selector", CARRIER_SLOT):
                 hero = parts[1]
@@ -915,11 +964,11 @@ class SkinApplier:
                     resolved = resolver.resolve_slot(hero, slot) or slot
                     ids, used = resolver.targets_for(hero, resolved)
                 note = ""
-                pinfo = self.persona_parts.get(hero) or {}
+                pinfo = personas.get(hero) or {}
                 if is_persona_part_slot(slot):
                     # a part the persona brought along steps aside when the user picked a replacement
                     # for the same base slot: both would rewrite the same default part item
-                    if key in (pinfo.get("items") or {}) and slot in (claim.get(hero) or {}):
+                    if (pinfo.get("items") or {}).get(key) == item_name and slot in (claim.get(hero) or {}):
                         base = slot.rsplit("_persona_", 1)[0]
                         record(key, item_name, [], src, hero, {"hero_model": hero_models.get(hero, "")})
                         report[-1]["note"] = f"stepped aside: the pick in '{base}' replaces this part"
