@@ -21,6 +21,8 @@ cannot load, which is why replaced cursors "did not work at all" on Windows. Val
 one-frame .ani is 4362 bytes; ours is byte-for-byte the same layout.
 """
 import struct
+import hashlib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -201,8 +203,48 @@ class CursorPackInstaller:
         self.dota_path = Path(dota_path)
         self.live = self.dota_path.joinpath(*CURSOR_DIR)
         self.readers = list(readers or [])
-        self.backup_dir = BACKUP_DIR / "cursor"
+        root = os.path.normcase(str(self.dota_path.resolve()))
+        self.installation = hashlib.sha256(os.fsencode(root)).hexdigest()
+        self.legacy_file = BACKUP_DIR / "cursor" / "installed.json"
+        self.backup_dir = self.legacy_file.parent / self.installation
         self.state_file = self.backup_dir / "installed.json"
+        self._undo: Optional[dict[Path, Optional[bytes]]] = None
+        self._vpk_packs: Optional[List[str]] = None
+
+    @contextmanager
+    def transaction(self):
+        """Remember only files touched in this operation, including the backup data."""
+        if self._undo is not None:
+            yield
+            return
+        self._undo = {}
+        try:
+            yield
+        except Exception:
+            for path, data in reversed(self._undo.items()):
+                try:
+                    if data is None:
+                        path.unlink(missing_ok=True)
+                    elif not _same_bytes(path, data):
+                        atomic_write(path, data)
+                except OSError:
+                    log.exception("Could not undo cursor change: %s", path.name)
+            raise
+        finally:
+            self._undo = None
+
+    def _put(self, path: Path, data: Optional[bytes]):
+        if path.is_symlink() or path.parent.is_symlink() or path.parent.is_junction():
+            raise ValueError(f"Refusing a redirected cursor path: {path.name}")
+        if self._undo is not None and path not in self._undo:
+            self._undo[path] = path.read_bytes() if path.exists() else None
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, data)
+
+    def _save_state(self, state):
+        self._put(self.state_file, json.dumps(state).encode("utf-8"))
 
     # ---- what the game folder has
     def pack_folders(self) -> List[str]:
@@ -223,6 +265,8 @@ class CursorPackInstaller:
 
     def _vpk_pack_folders(self) -> List[str]:
         """The pack folders inside the game's VPKs (resource/cursor/<group>/<pack>/...)."""
+        if self._vpk_packs is not None:
+            return self._vpk_packs.copy()
         out = set()
         for r in self.readers:
             for path in r.files:
@@ -232,7 +276,8 @@ class CursorPackInstaller:
                 if (len(parts) >= 3 and parts[0] in ("valve", "workshop")
                         and parts[-1].lower().endswith(CURSOR_EXTS)):
                     out.add("/".join(parts[:2]))
-        return sorted(out)
+        self._vpk_packs = sorted(out)
+        return self._vpk_packs.copy()
 
     def _pack_bmps(self, pack_folder: str) -> Dict[str, bytes]:
         """A pack's own .bmp files as raw bytes by lowercase stem: the loose folder first, then the
@@ -299,24 +344,26 @@ class CursorPackInstaller:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         state = self._state()
         state["pack"] = pack
-        atomic_write(self.state_file, json.dumps(state).encode("utf-8"))
+        self._save_state(state)
 
     def _state(self):
         if not self.state_file.exists():
-            return {"made": [], "backed": []}
+            return {"installation": self.installation, "made": [], "backed": [], "installed": {}, "original": {}}
         state = json.loads(self.state_file.read_text(encoding="utf-8"))
-        if not isinstance(state, dict):
-            raise ValueError("Invalid cursor manifest")
+        if (not isinstance(state, dict) or state.get("installation") != self.installation
+                or not isinstance(state.get("original"), dict) or not isinstance(state.get("installed"), dict)):
+            raise ValueError("Cursor backup does not identify this installation")
         for key in ("made", "backed"):
-            if not isinstance(state.get(key, []), list):
+            if not isinstance(state.get(key), list):
                 raise ValueError("Invalid cursor file list")
             for name in state.get(key, []):
                 if not self._cursor_file(name):
                     raise ValueError("Invalid cursor file name")
-        if "backed" not in state:
-            # Older releases kept only the pack name alongside the cursor backups.
-            state["backed"] = [p.name for p in self.backup_dir.iterdir() if self._cursor_file(p.name)]
-        if set(map(str.lower, state.get("made", []))).intersection(map(str.lower, state["backed"])):
+        names = state["made"] + state["backed"]
+        if (len(set(map(str.casefold, names))) != len(names)
+                or set(state["installed"]) != set(names) or set(state["original"]) != set(state["backed"])
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                       for v in (*state["installed"].values(), *state["original"].values()))):
             raise ValueError("Conflicting cursor backup entries")
         return state
 
@@ -377,6 +424,12 @@ class CursorPackInstaller:
         return cur
 
     def install(self, pack_folder: str) -> Tuple[int, str, str]:
+        if self.legacy_file.exists():
+            raise ValueError("Unbound legacy cursor backup. Preserve backups/cursor and restore with the previous version first.")
+        with self.transaction():
+            return self._install(pack_folder)
+
+    def _install(self, pack_folder: str) -> Tuple[int, str, str]:
         """
         One pack's cursors over the stock ones. Returns (how many stock files were written over,
         a human note: "" when all went well, the reason when nothing happened, a warning about a
@@ -468,21 +521,29 @@ class CursorPackInstaller:
         return 0, "no stock cursor file could be written (is the game folder read-only, or the game running?)", warn
 
     def restore(self) -> int:
-        """Every stock cursor file back from its backup (files that had no backup are removed)."""
+        """An original already restored by a previous interrupted run is safe to keep."""
         if not self.state_file.is_file():
             return 0
         state = self._state()
-        n = 0
-        for name in state["backed"]:
-            data = (self.backup_dir / name).read_bytes()
+        changes: dict[Path, Optional[bytes]] = {}
+        for name in state["backed"] + state["made"]:
             target = self.live / name
-            if not _same_bytes(target, data):
-                atomic_write(target, data)
-                n += 1
-        for name in state.get("made", []):
-            (self.live / name).unlink(missing_ok=True)
-        self.state_file.unlink()
-        return n
+            original = None
+            if name in state["original"]:
+                original = (self.backup_dir / name).read_bytes()
+                if hashlib.sha256(original).hexdigest() != state["original"][name]:
+                    raise ValueError(f"Damaged cursor backup: {name}")
+            current = target.read_bytes() if target.exists() else None
+            if current == original:
+                continue
+            if current is None or hashlib.sha256(current).hexdigest() != state["installed"][name]:
+                raise ValueError(f"Cursor was changed externally, keeping both copies: {name}")
+            changes[target] = original
+        with self.transaction():
+            for target, original in changes.items():
+                self._put(target, original)
+            self._put(self.state_file, None)
+        return len(changes)
 
     def _write_over(self, target_name: str, data: bytes) -> int:
         if not self._cursor_file(target_name):
@@ -494,17 +555,23 @@ class CursorPackInstaller:
         known = {name.lower(): name for name in state["backed"] + made}
         target_name = known.get(target_name.lower(), target_name)
         target = self.live / target_name
-        if _same_bytes(target, data):
+        current = target.read_bytes() if target.exists() else None
+        if target_name in state["installed"]:
+            if current is None or hashlib.sha256(current).hexdigest() != state["installed"][target_name]:
+                raise ValueError(f"Cursor was changed externally: {target_name}")
+        if current == data:
             return 0
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         if target_name.lower() not in known:
-            if target.is_file():
-                atomic_write(self.backup_dir / target_name, target.read_bytes())
+            if current is not None:
+                self._put(self.backup_dir / target_name, current)
+                state["original"][target_name] = hashlib.sha256(current).hexdigest()
                 state["backed"].append(target_name)
             else:
                 made.append(target_name)
-            atomic_write(self.state_file, json.dumps(state).encode("utf-8"))
-        atomic_write(target, data)
+        state["installed"][target_name] = hashlib.sha256(data).hexdigest()
+        self._save_state(state)
+        self._put(target, data)
         return 1
 
 
