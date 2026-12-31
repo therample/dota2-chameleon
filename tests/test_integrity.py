@@ -69,6 +69,36 @@ class BuildIntegrityTests(unittest.TestCase):
         self.assertEqual(self.ap.config["applied_sig"], signature)
         self.assertNotEqual(signature, self.db._game_signature())
 
+    def test_bad_requests_cannot_publish_empty_mods(self):
+        self.assertTrue(self.ap.commit())
+        old = self.ap.pak_path.read_bytes()
+        state = self.ap.config["last_state"].copy()
+        self.ap.disabled.update(self.ap.active_overrides)
+        self.assertFalse(self.ap.commit())
+        self.ap.active_overrides.clear()
+        self.assertFalse(self.ap.commit())
+        self.ap.set_background(str(self.root / "missing.mp4"))
+        self.assertFalse(self.ap.commit())
+        self.assertEqual(self.ap.pak_path.read_bytes(), old)
+        self.assertEqual(self.ap.config["last_state"], state)
+
+    def test_staged_archive_checks_preload_replacement_and_all_digests(self):
+        from chameleon.vpk_io import VPKReader, VPKBuilder
+        builder = VPKBuilder()
+        for i in range(500):
+            builder.add_data(str(i).encode(), "ONE", preload=b"prefix")
+        self.assertEqual(len(builder.entries), 1)
+        builder.add_data(b"", "dir/p.txt", preload=b"pre")
+        path = builder.build_standalone(self.root / "test_dir.vpk")
+        VPKReader(path).verify_standalone()
+        original = path.read_bytes()
+        for offset in (-1, -17, -33, -49, 28):
+            buf = bytearray(original)
+            buf[offset] ^= 1
+            path.write_bytes(buf)
+            with self.assertRaises(ValueError):
+                VPKReader(path).verify_standalone()
+
     def test_bad_text_and_snapshot_recovered_from_current_vpk(self):
         from chameleon.vpk_io import VPKReader
         self.assertTrue(self.ap.commit())

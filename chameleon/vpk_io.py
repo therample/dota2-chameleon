@@ -324,6 +324,46 @@ class VPKReader:
 
         return self._read_entry_data(entry)
 
+    def verify_standalone(self) -> None:
+        """Check our inline v2 output in one sequential pass before publication.
+
+        Incoming Valve archives can have other section layouts. Only use this
+        stricter contract for files produced by build_standalone.
+        """
+        with self.path.open("rb") as stream:
+            header = stream.read(28)
+            if len(header) != 28 or not self.files:
+                raise ValueError("Empty or invalid staged VPK")
+            sig, version, tree_len, total, archives, other, signature = struct.unpack("<7I", header)
+            if ((sig, version, archives, other, signature) != (0x55AA1234, 2, 0, 48, 0)
+                    or tree_len != self.tree_size or total != self.file_data_size
+                    or 28 + tree_len + total + 48 != os.fstat(stream.fileno()).st_size):
+                raise ValueError("Invalid standalone VPK sections")
+            tree = stream.read(tree_len)
+            whole = hashlib.md5(header)
+            whole.update(tree)
+            pos = 0
+            for name in sorted(self.files):
+                entry = self.files[name]
+                if entry["archive_index"] != self.INLINE_ARCHIVE or entry["offset"] != pos:
+                    raise ValueError(f"Unexpected standalone entry: {name}")
+                crc = zlib.crc32(entry["preload"])
+                left = entry["length"]
+                while left:
+                    chunk = stream.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        raise ValueError(f"Incomplete standalone file: {name}")
+                    crc = zlib.crc32(chunk, crc)
+                    whole.update(chunk)
+                    pos += len(chunk)
+                    left -= len(chunk)
+                if crc != entry["crc"]:
+                    raise ValueError(f"Invalid staged CRC: {name}")
+            digests = hashlib.md5(tree).digest() + hashlib.md5(b"").digest()
+            whole.update(digests)
+            if pos != total or stream.read(49) != digests + whole.digest():
+                raise ValueError("Invalid staged VPK checksums")
+
     def find_file(self, name_part: str) -> Optional[str]:
         name_lower = self._normalize_path(name_part)
 
@@ -358,16 +398,13 @@ class VPKBuilder:
     CHAMELEON_MARKER = b"CHAMELEON_VPK_V13"
 
     def __init__(self):
-        # Keep the public list for compatibility with existing Chameleon code.
-        self.entries: List[dict] = []
-
         # Path, not CRC, is the identity of a VPK entry.
         # Two different paths may legitimately contain identical bytes.
         self._path_index: Dict[str, dict] = {}
 
-        # Kept for compatibility with old diagnostics/callers. It is NOT used
-        # for deduplication.
-        self._crc_index: Dict[int, List[str]] = {}
+    @property
+    def entries(self) -> List[dict]:
+        return list(self._path_index.values())
 
     @staticmethod
     def _normalize_path(path: str) -> str:
@@ -420,8 +457,6 @@ class VPKBuilder:
         # If the same path is added again, replace it. This makes the builder
         # deterministic and lets a later style/resource override an earlier
         # candidate without creating duplicate tree entries.
-        old = self._path_index.get(path)
-
         entry: dict = {
             "path": path,
             "data": data,
@@ -429,16 +464,7 @@ class VPKBuilder:
             "crc": zlib.crc32(data, zlib.crc32(preload)) & 0xFFFFFFFF,
         }
 
-        if old is not None:
-            for i, current in enumerate(self.entries):
-                if current is old:
-                    self.entries[i] = entry
-                    break
-        else:
-            self.entries.append(entry)
-
         self._path_index[path] = entry
-        self._crc_index.setdefault(entry["crc"], []).append(path)
 
     def build_standalone(self, output_path: Path):
         output_path = Path(output_path)
