@@ -115,8 +115,10 @@ document.addEventListener('click',e=>{
     case 'apply':rpcPage('apply',String(totalSelected()));$('applyBtn').disabled=true;onProgress(2,'scan',t('working'));cham.apply_all();break;
     case 'retryFolder':retryFolder();break;
     case 'dpath':cham.browse_dota_path().then(p=>{if(p&&$('dp')){$('dp').textContent=p;toast(t('restartFolder'),'ok')}});break;
-    case 'cclear':cham.clear_cache().then(()=>{if(S.page==='settings')renderSettings()});break;
-    case 'icclear':cham.clear_icon_cache().then(()=>{resetIcons();toast(t('icCleared'),'ok');renderSettings()});break;
+    case 'cclear':pageData('clear').then(ok=>{if(ok&&S.page==='settings')renderSettings()});break;
+    case 'icclear':pageData('icons').then(ok=>{
+      resetIcons();if(ok)toast(t('icCleared'),'ok');if(S.page==='settings')renderSettings();
+    });break;
     case 'rebuild':cham.rebuild_database().then(ok=>{if(ok)toast(t('rebuildToast'),'ok')});break;
     case 'licenses':cham.open_licenses();break;
     case 'sw':{

@@ -355,6 +355,8 @@ class SkinDatabase:
         langs = set()
         for reader in self.vpk_readers:
             for fp in reader.files:
+                if "resource/localization/dota_" not in fp:
+                    continue
                 m = re.search(r"resource/localization/dota_([a-z_]+)\.txt$", fp)
                 if m:
                     langs.add(m.group(1))

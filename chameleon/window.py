@@ -35,6 +35,7 @@ class ChameleonWindow(QMainWindow):
         self.resize(1200, 800)
         self._loading = False
         self._closing = threading.Event()
+        self._exit_pending = False
         self.config = self.load_config()
         self.database = None
         self.applier = None
@@ -221,6 +222,7 @@ class ChameleonWindow(QMainWindow):
         self.status_signal.emit("Loading database...")
         path = Path(self.config["dota_path"])
         language = self.config.get("item_language") or "english"
+        options = dict(self.config)
 
         def progress(message):
             if self._closing.is_set():
@@ -232,8 +234,12 @@ class ChameleonWindow(QMainWindow):
             try:
                 database = SkinDatabase(path)
                 database.item_language = language
-                if database.initialize(progress_callback=progress):
-                    result = database
+                if database.initialize(progress_callback=progress) and not self._closing.is_set():
+                    database.available_languages()
+                    if not self._closing.is_set():
+                        applier = SkinApplier(path, database, options)
+                        applier.cursors._vpk_pack_folders()
+                        result = applier
             except Exception as exc:
                 if not self._closing.is_set():
                     log.exception("Database load error")
@@ -244,25 +250,31 @@ class ChameleonWindow(QMainWindow):
         threading.Thread(target=load_thread, name="catalog", daemon=True).start()
 
     @Slot(object)
-    def _publish_database(self, database):
+    def _publish_database(self, applier):
         self._loading = False
         if self._closing.is_set():
             # The first close hid the window while the loader unwound. Qt only emits
             # lastWindowClosed for visible windows, so complete the deferred exit here.
-            if self.close() and QApplication.quitOnLastWindowClosed():
-                QApplication.quit()
+            self._complete_close()
             return
-        if database is not None:
+        if applier is not None:
             try:
-                self.applier = SkinApplier(database.dota_path, database, self.config)
-                self.database = database
-                self.bridge.set_database(database)
+                self.applier = applier
+                self.applier.config = self.config
+                self.applier.pack_resources = self.config.get("pack_resources", True)
+                self.applier.gameinfo.sign = self.config.get("patch_signatures", False)
+                self.database = applier.database
+                self.bridge.set_database(self.database)
                 self.bridge.set_applier(self.applier)
                 self.bridge.mark_db_ready()
             except Exception:
                 log.exception("Cannot initialize the mod builder")
                 self.applier = self.database = None
         self.db_loaded_signal.emit(self.database is not None)
+
+    def _complete_close(self):
+        if self.close() and QApplication.quitOnLastWindowClosed():
+            QApplication.quit()
 
     def closeEvent(self, event):
         if self._loading:
@@ -274,20 +286,22 @@ class ChameleonWindow(QMainWindow):
             event.ignore()
             self.status_signal.emit("Error: wait for the build to finish before closing")
             return
-        # hide FIRST: Restore (auto-restore is on by default) rewrites VPKs on the GUI
-        # thread and takes seconds - a visibly frozen window on exit looks like a crash.
-        try:
+        if not self._exit_pending:
             self.hide()
-        except Exception:
-            pass
-        if self.config.get("auto_restore_on_exit", True) and self.applier:
-            if not self.bridge.restore_all():
+            if self.config.get("auto_restore_on_exit", True) and self.applier and not self.bridge.restore_all():
                 self.show()
                 event.ignore()
                 return
-        self.bridge.stop_workers()
-        IconManager.stop_worker()
-        self.bridge.rpc.stop()
+            self._exit_pending = True
+            self._closing.set()
+        # Keep the Qt owners and event loop alive while a read or IPC call completes.
+        workers = self.bridge.stop_workers(timeout=0)
+        icons = IconManager.stop_worker(timeout_ms=0)
+        discord = self.bridge.rpc.stop(timeout=0)
+        if not (workers and icons and discord):
+            event.ignore()
+            QTimer.singleShot(40, self._complete_close)
+            return
         self.save_config()
         event.accept()
 

@@ -5,10 +5,12 @@ from .common import *
 
 class CleanupManager:
     @staticmethod
-    def clear_cache() -> Tuple[int, int]:
+    def clear_cache(cancelled=lambda: False) -> Tuple[int, int]:
         count = size = 0
         for path in CACHE_DIR.rglob("*"):
-            if path.is_file() and path.suffix != ".tmp":
+            if cancelled():
+                break
+            if path.is_file() and not path.is_symlink() and path.suffix != ".tmp":
                 length = path.stat().st_size
                 path.unlink()
                 count += 1
@@ -16,11 +18,13 @@ class CleanupManager:
         return count, size
 
     @staticmethod
-    def get_cache_size() -> int:
+    def get_cache_size(cancelled=lambda: False) -> int:
         size = 0
         for path in CACHE_DIR.rglob("*"):
+            if cancelled():
+                break
             try:
-                if path.is_file():
+                if path.is_file() and not path.is_symlink() and path.suffix != ".tmp":
                     size += path.stat().st_size
             except OSError:
                 # The icon or font worker may have finished replacing a temporary file.

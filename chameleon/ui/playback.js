@@ -77,6 +77,7 @@ function showVoicePosition(name,position,total){
 }
 function stopPreview(keepPosition=false){
   previewId++;
+  cancelPageRequest('preview');
   const strip=$('voiceStrip');
   if(strip){
     if(keepPosition && voiceCatalog())strip.classList.remove('playing');
@@ -101,7 +102,7 @@ async function preview(btn,name,next=false){
   btn.classList.add('on');btn.setAttribute('aria-pressed','true');
   btn.innerHTML='<svg class="i sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/></svg>';
   try{
-    const d=J(await cham.get_preview(name));
+    const d=J(await pageData('preview',name));
     if(id!==previewId||!btn.isConnected)return;
     if(!d)throw new Error('preview');
     const hasLines=voice && Number.isInteger(d.total) && Number.isInteger(d.position)
