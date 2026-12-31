@@ -27,8 +27,9 @@ class PresetManager:
         PRESETS_DIR.mkdir(parents=True, exist_ok=True)
 
     def save_preset(self, name, overrides, settings=None, river_color="", background=None, gem_colors=None):
+        requested = name
         name = preset_name(name)
-        if not name:
+        if not name or (requested != name and (PRESETS_DIR / f"{name}.json").exists()):
             return False
         preset = {"name": name, "version": 2, "overrides": overrides, "settings": settings or {}, "river_color": river_color,
                   "background": background or {}, "gem_colors": gem_colors or {}, "created": datetime.now().isoformat()}
@@ -47,26 +48,40 @@ class PresetManager:
             if temp is not None:
                 temp.unlink(missing_ok=True)
 
-    def load_preset(self, name):
-        name = preset_name(name)
-        if not name:
+    @staticmethod
+    def _existing(name):
+        # An imported file may legitimately contain two spaces or a longer name.
+        # Never turn the requested file into a different, sanitized neighbour.
+        if (not isinstance(name, str) or not name or name in (".", "..")
+                or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)):
             return None
         p = PRESETS_DIR / f"{name}.json"
         try:
+            if p.is_file() and not p.is_symlink() and p.resolve().parent == PRESETS_DIR.resolve():
+                return p
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return None
+
+    def load_preset(self, name):
+        p = self._existing(name)
+        if p is None:
+            return None
+        try:
             data = json.loads(p.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             log.warning("Could not read preset %s: %s", name, exc)
             return None
         return data if isinstance(data, dict) else None
 
     def list_presets(self):
-        return sorted((p.stem for p in PRESETS_DIR.glob("*.json")), key=str.casefold)
+        return sorted((p.stem for p in PRESETS_DIR.glob("*.json") if p.is_file() and not p.is_symlink()),
+                      key=str.casefold)
 
     def delete_preset(self, name):
-        name = preset_name(name)
-        if not name:
+        p = self._existing(name)
+        if p is None:
             return False
-        p = PRESETS_DIR / f"{name}.json"
         try:
             p.unlink()
             return True

@@ -10,7 +10,8 @@
 }
 .preset-row+.preset-row{margin-top:8px}
 .preset-row:hover{border-color:var(--border4)}
-.preset-info h3{font-size:15px;line-height:20px;font-weight:720;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preset-info h3{font-size:15px;line-height:20px;font-weight:720;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.confirm p{white-space:pre-wrap;overflow-wrap:anywhere}
 .preset-info p{font-size:12px;color:var(--muted2);line-height:18px;margin-top:4px;overflow-wrap:anywhere}
 .preset-items{display:flex;gap:8px;list-style:none}
 .preset-items li{width:clamp(60px,5.6vw,92px);aspect-ratio:3/2;overflow:hidden;border-radius:7px;box-shadow:0 0 0 1px #ffffff14}

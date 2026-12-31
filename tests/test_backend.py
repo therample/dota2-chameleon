@@ -138,6 +138,27 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(summary["items"][3]["localized_name"], "Шлем 3")
         self.assertEqual(summary["extra"], "Река · Фон")
 
+    def test_imported_file_keeps_its_exact_identity(self):
+        pm = self.bridge.preset_manager
+        for name in ("My Set", "My  Set"):
+            (self.root / (name + ".json")).write_text(json.dumps({"name": name, "overrides": {}}))
+        self.assertEqual(pm.load_preset("My  Set")["name"], "My  Set")
+        self.assertFalse(pm.save_preset("My  Set", {}))
+        self.assertFalse(pm.delete_preset("../My Set"))
+        self.assertTrue(pm.delete_preset("My  Set"))
+        self.assertEqual(pm.list_presets(), ["My Set"])
+        self.assertIsNone(pm.load_preset("My  Set"))
+
+    def test_invalid_extras_do_not_replace_live_queue(self):
+        from chameleon.selection import restore_selection
+        self.ap.active_overrides = {self.regular: "A"}
+        self.ap.river_color_builder.color = "keep"
+        for state in ({"background": {"path": False}}, {"background_path": "no-such-file.png"},
+                      {"overrides": {self.team: "B"}, "river_color": "invalid"}):
+            self.assertFalse(restore_selection(self.ap, state))
+            self.assertEqual(self.ap.active_overrides, {self.regular: "A"})
+            self.assertEqual(self.ap.river_color_builder.color, "keep")
+
     def test_unavailable_legacy_items_stay_removable_but_cannot_be_enabled(self):
         from chameleon.models import SkinItem
         hero = "npc_dota_hero_arc_warden"
