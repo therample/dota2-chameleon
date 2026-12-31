@@ -185,7 +185,7 @@ class ChameleonBridge(QObject):
                 self.statusChanged.emit("Dota 2 update had unhooked the mod - the game files were "
                                         "re-linked, nothing else was touched")
             if (stale and self.applier.is_enabled() and self.config.get("auto_reapply", True)
-                    and self.applier.active_overrides):
+                    and self.applier.has_selection()):
                 self.statusChanged.emit("Dota 2 was updated - re-applying your picks against the "
                                         "new game files...")
                 self.busy = self._auto_applying = True

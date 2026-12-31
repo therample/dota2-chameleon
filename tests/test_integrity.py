@@ -154,3 +154,31 @@ class BuildIntegrityTests(unittest.TestCase):
             "items": {"3": {"name": "Numbers", "item_quality": "4", "item_rarity": "5"}}}}))
         item = self.db.items["Numbers"]
         self.assertEqual((item.rarity, item.quality), ("legendary", "unique"))
+
+    def test_disabled_selector_suspends_owned_parts_but_keeps_manual_changes(self):
+        self.ap.active_overrides = {"selector": "persona", "arm": "stock", "head": "picked", "base": "hook"}
+        self.ap.persona_parts = {"h": {"persona": "selector", "items": {"arm": "stock", "head": "stock"}}}
+        self.ap.disabled.add("selector")
+        self.assertEqual(self.ap._active_personas(), {})
+        self.assertEqual(self.ap.effective_picks(), {"head": "picked", "base": "hook"})
+        self.ap.disabled.clear()
+        self.assertEqual(self.ap.effective_picks(), self.ap.active_overrides)
+        self.assertIn("h", self.ap._active_personas())
+
+    def test_unavailable_style_and_distinct_model(self):
+        from chameleon.deps import BaseIndex
+        original = {"model_player": "models/items/h/hat.vmdl"}
+        with patch.object(BaseIndex, "read", side_effect=lambda p: p == original["model_player"]):
+            src = {"model_player": "models/h/hat.vmdl"}
+            self.assertFalse(self.ap._validate_wearable(src, original, {}))
+            self.assertEqual(src, original)
+            self.assertTrue(self.ap._validate_wearable({"model_player": "models/h/hat_2.vmdl"}, original, {}))
+
+    def test_reapply_includes_independent_extras(self):
+        self.ap.disabled.update(self.ap.active_overrides)
+        self.assertFalse(self.ap.has_selection())
+        self.ap.set_background("menu.webm")
+        self.assertTrue(self.ap.has_selection())
+        self.ap.set_background("")
+        self.ap.river_color_builder.color = "blue"
+        self.assertTrue(self.ap.has_selection())

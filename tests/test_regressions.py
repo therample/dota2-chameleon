@@ -195,6 +195,7 @@ class LoadoutTests(unittest.TestCase):
 
     def test_unavailable_art_keeps_the_slot_icon_and_explains_why(self):
         builder = VPKBuilder()
+        builder.add_data(b"wearable", "models/items/h/hat.vmdl_c")
         for path in ("base", "custom"):
             builder.add_data(b"texture", f"panorama/images/econ/{path}_png.vtex_c")
         self.db.vpk_readers.append(VPKReader(builder.build_standalone(self.root / "pak01_dir.vpk")))
