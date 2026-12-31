@@ -8,23 +8,39 @@ _BEGIN = "// Chameleon SearchPaths begin"
 _END = "// Chameleon SearchPaths end"
 
 
+_GI_TOKENS = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|[{}]|[^\s{}"]+', re.S)
+
+
 def _find_block(text: str, keyword: str) -> Tuple[int, int]:
-    """Return (start_of_keyword, index_after_closing_brace) of `keyword { ... }`, or (-1, -1)."""
-    at = text.find(keyword)
-    if at == -1:
-        return -1, -1
-    open_ = text.find("{", at)
-    if open_ == -1:
-        return -1, -1
+    """Keep offsets in the original byte-preserving text, ignoring quoted braces and comments."""
+    previous = None
     depth = 0
-    for i in range(open_, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
+    found = (-1, -1)
+    start = -1
+    for token in _GI_TOKENS.finditer(text):
+        value = token[0]
+        if value.startswith(("//", "/*")):
+            if value.startswith("/*") and not value.endswith("*/"):
+                raise ValueError("Unterminated gameinfo comment")
+            continue
+        if value.startswith('"') and (len(value) < 2 or not value.endswith('"')):
+            raise ValueError("Unterminated gameinfo string")
+        if value == "{":
+            if previous is not None and previous[0].strip('"').lower() == keyword.lower():
+                if start >= 0 or found[0] >= 0:
+                    raise ValueError(f"Ambiguous {keyword} block")
+                start = previous.start()
+            if start >= 0:
+                depth += 1
+        elif value == "}" and start >= 0:
             depth -= 1
             if depth == 0:
-                return at, i + 1
-    return -1, -1
+                found = (start, token.end())
+                start = -1
+        previous = token
+    if start >= 0:
+        raise ValueError(f"Unclosed {keyword} block")
+    return found
 
 
 def search_paths_block(gameinfo_text: str) -> str:
@@ -38,11 +54,11 @@ def with_mod_folder(block: str, folder: str) -> str:
     """Add `folder` before the first `Game dota` and the first `Mod dota` line."""
     out, added_game, added_mod = [], False, False
     for line in block.splitlines():
-        g = re.match(r"^(\s*)Game(\s+)dota\s*$", line)
+        g = re.match(r'^(\s*)"?Game"?(\s+)"?dota"?\s*(?://.*)?$', line, re.I)
         if g and not added_game:
             out.append(f"{g.group(1)}Game{g.group(2)}{folder}\t\t{_TAG}")
             added_game = True
-        m = re.match(r"^(\s*)Mod(\s+)dota\s*$", line)
+        m = re.match(r'^(\s*)"?Mod"?(\s+)"?dota"?\s*(?://.*)?$', line, re.I)
         if m and not added_mod:
             out.append(f"{m.group(1)}Mod{m.group(2)}{folder}\t\t{_TAG}")
             added_mod = True
@@ -148,7 +164,10 @@ class GameInfoManager:
         if _find_block(current, "SearchPaths")[0] >= 0:
             raise ValueError("Another SearchPaths block is active in gameinfo_branchspecific.gi")
         block = with_mod_folder(search_paths_block(self._read(self.main_path)), self.folder)
-        self._write(self.branch_path, patched_branch(current, block))
+        patched = patched_branch(current, block)
+        if strip_patch(patched) != current or _find_block(patched, "SearchPaths")[0] < 0:
+            raise ValueError("Could not verify the gameinfo registration")
+        self._write(self.branch_path, patched)
         if self.sign:
             self.signatures.patch(self.branch_path.read_bytes())      # keep the client's integrity check consistent
         return True
