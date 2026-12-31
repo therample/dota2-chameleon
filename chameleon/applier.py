@@ -768,15 +768,11 @@ class SkinApplier:
                     res["model_player"] = stock   # stock path stays; its file now holds the chosen model
                     vis = src.get("visuals") or {}
                     if not any(is_modifier_key(k) and isinstance(v, dict) for k, v in vis.items()):
-                        # The model swap alone leaves the old image in the loadout.
-                        # Preserve the stock attachments and other gameplay fields.
-                        icon = res.get("image_inventory")
-                        if not icon or icon == default.get("image_inventory"):
-                            return default
-                        res = dict(default, image_inventory=icon)
+                        res = stock_display(default, res)
                 elif sc and pc:
                     log.warning("model swap skipped: %s is not readable", pc)
-        self._data_changed = True
+        if res != default:
+            self._data_changed = True
         return res
 
     def _stock_files(self) -> Dict[str, bytes]:

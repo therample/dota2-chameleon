@@ -188,6 +188,23 @@ def flatten_style(src: dict, style_id: Optional[int], _fresh: bool = False) -> d
 
 
 # ------------------------------------------------------------------ override
+def stock_display(default: dict, selected: dict) -> dict:
+    """Keep the slot's identity, attachment rules and stock model path.
+
+    The display fields belong to the resolved style even if its texture is
+    identical to the slot's. Never carry the previous item's flavour text.
+    """
+    out = default.copy()
+    for key in ("image_inventory", "item_name", "item_rarity", "item_quality",
+                "item_type_name", "item_description"):
+        value = selected.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() != "#":
+            out[key] = value
+        elif key == "item_description" and selected.get("item_name") != default.get("item_name"):
+            out.pop(key, None)
+    return out
+
+
 def build_override(default_item: dict, source: dict, hero_scoped: bool = True) -> dict:
     """Default item identity + everything else from `source`."""
     keep_keys = HERO_IDENTITY_KEYS if hero_scoped else GLOBAL_IDENTITY_KEYS
