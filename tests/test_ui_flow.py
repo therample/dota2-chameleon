@@ -397,6 +397,7 @@ def run_probe(reduced):
             wait("""[...$('cgrid').querySelectorAll('.card .styles')].some(el=>
                     el.getBoundingClientRect().bottom<=el.closest('.card').getBoundingClientRect().bottom+1)""")
         visit("settings")
+        wait("$('cacheSize')?.textContent.endsWith('B')")
         wait("screenGrid===null && !document.querySelector('.screens')")
         wait("!S.catItems.length && !S.screenOrder && !Object.keys(S.reg||{}).length")
         assert js("""(()=>{
@@ -414,6 +415,7 @@ def run_probe(reduced):
             wait("document.querySelectorAll('.page.on').length===1 && document.querySelectorAll('.leaving').length<=1")
         visit("home")
     finally:
+        bridge.stop_workers()
         IconManager.stop_worker()
         view.close()
         page.deleteLater()

@@ -28,11 +28,11 @@ function syncRanges(root){
 }
 
 function renderSettings(){
-  return Promise.all([cham.get_config(),cham.get_cache_size(),cham.get_build_report(),cham.get_icon_stats(),cham.get_item_languages(),cham.get_status()]).then(r=>{
+  return Promise.all([cham.get_config(),cham.get_build_report(),cham.get_icon_stats(),cham.get_item_languages(),cham.get_status()]).then(r=>{
     if(S.page!=='settings')return;
-    const c=J(r[0])||{},cs=J(r[1])||{},rep=J(r[2])||{},ist=J(r[3])||{};
-    const status=J(r[5])||{};
-    const langs=[...new Set(['english',...J(r[4])])];
+    const c=J(r[0])||{},rep=J(r[1])||{},ist=J(r[2])||{};
+    const status=J(r[4])||{};
+    const langs=[...new Set(['english',...J(r[3])])];
     const langOptions=langs.map(lang=>'<option value="'+esc(lang)+'"'+(lang===c.item_language?' selected':'')+'>'+esc(lang[0].toUpperCase()+lang.slice(1))+'</option>').join('');
     let rh='';
     if(rep.error)rh+='<div class="rep"><span class="bad">'+esc(rep.error)+'</span></div>';
@@ -81,12 +81,14 @@ function renderSettings(){
       +fr('effMode','effModeD',sel3('effmode',c.effect_mode||'slot',[['slot','effSlot'],['hero','effHero'],['both','effBoth']]))
       +fr('heroModel','heroModelD',sw('hmodel',c.patch_hero_model!==false))+'</div>'
     +'<div class="panel"><h3>'+esc(t('report'))+'</h3>'+(rh||'<div class="d" style="color:var(--muted2)">'+esc(t('noReport'))+'</div>')+'</div>'
-    +'<div class="panel"><h3>'+esc(t('maint'))+'</h3><div class="frow"><div><div class="l">'+esc(t('cache'))+'</div><div class="d">'+esc(cs.formatted||'')+'</div></div><div class="row"><button class="btn" data-act="cclear">'+esc(t('clearCache'))+'</button><button class="btn" data-act="rebuild">'+esc(t('rebuild'))+'</button></div></div>'
+    +'<div class="panel"><h3>'+esc(t('maint'))+'</h3><div class="frow"><div><div class="l">'+esc(t('cache'))+'</div><div class="d" id="cacheSize">…</div></div><div class="row"><button class="btn" data-act="cclear">'+esc(t('clearCache'))+'</button><button class="btn" data-act="rebuild">'+esc(t('rebuild'))+'</button></div></div>'
     +'<div class="panel"><h3>'+esc(t('about'))+'</h3><div class="frow"><div><div class="l">Chameleon '+esc(status.version)+'</div><div class="d">GPL-3.0-or-later</div></div><button class="btn" data-act="licenses">'+esc(t('licenses'))+'</button></div></div></div></div>';
     for(const control of $('p-settings').querySelectorAll('.frow .sgm,.frow [role=switch]')){
       control.setAttribute('aria-label',control.closest('.frow').querySelector('.l').textContent);
     }
     syncPackMode(c.pack_resources!==false);
+    const size=$('cacheSize');
+    pageData('size').then(text=>{if(S.page==='settings'&&size.isConnected)size.textContent=text||'—'});
     raf(()=>placeThumbs($('p-settings')));
   });
 }

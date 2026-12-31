@@ -11,6 +11,7 @@ from .database import *
 from .gameinfo import *
 from .applier import *
 from .presets import PresetManager, preset_name
+from .jobs import PageWorker
 from .selection import SavedSelection, restore_selection, unavailable_pick
 from .kinetic import localized_name as kinetic_label
 from .icons import *
@@ -60,6 +61,8 @@ class ChameleonBridge(QObject):
     progressChanged = Signal(int, str, str)
     launchResult = Signal(bool)
     _applyFinished = Signal(bool)
+    _pageFinished = Signal(str, int, str)
+    pageResult = Signal(str, int, str)
     _kineticsComputed = Signal(str, str)        # internal: worker thread -> GUI thread
 
     def __init__(self, parent=None):
@@ -80,6 +83,10 @@ class ChameleonBridge(QObject):
         self._kinetics_attempted: set = set()
         self._kinetics_thread: Optional[threading.Thread] = None
         self._stopping = threading.Event()
+        self._page_worker = PageWorker(self._page_data, self._pageFinished.emit)
+        self._pageFinished.connect(self._publish_page_data)
+        self._maintenance = ""
+        self._update_thread: Optional[threading.Thread] = None
         self._applyFinished.connect(self._finish_apply)
         self._previous_report = {}
         self._kineticsComputed.connect(self._on_kinetics_computed)
@@ -94,7 +101,7 @@ class ChameleonBridge(QObject):
         whole interface for seconds on every first hero click). One task per
         hero, deduplicated per session, never blocking the click that asked."""
         db = self.database
-        if not db or not getattr(db, "vpk_readers", None):
+        if self._stopping.is_set() or not db or not getattr(db, "vpk_readers", None):
             return
         if not (getattr(db, "hero_models", {}) or {}).get(hero_name):
             return                  # no model path: nothing a read would add, the other sources answered
@@ -108,14 +115,25 @@ class ChameleonBridge(QObject):
             self._kinetics_thread.start()
         self._kinetics_queue.put(hero_name)
 
-    def stop_workers(self):
-        self._stopping.set()
-        if self._kinetics_thread:
+    def stop_workers(self, timeout=1.0):
+        deadline = time.monotonic() + timeout
+        if not self._stopping.is_set() and self._kinetics_thread:
+            while True:
+                try:
+                    self._kinetics_queue.get_nowait()
+                except queue.Empty:
+                    break
             self._kinetics_queue.put(None)
-            self._kinetics_thread.join(timeout=1)
+        self._stopping.set()
+        done = self._page_worker.stop(timeout)
+        for thread in (self._kinetics_thread, self._update_thread):
+            if thread:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+                done = done and not thread.is_alive()
         if getattr(self, "_icons_connected", False):
             IconManager._hub().icon_ready.disconnect(self.iconReady)
             self._icons_connected = False
+        return done
 
     def _kinetic_worker_loop(self):
         while not self._stopping.is_set():
@@ -127,6 +145,8 @@ class ChameleonBridge(QObject):
                 continue
             try:
                 db._hero_model_modifiers(hero)     # the heavy read: worker thread, not the window
+                if self._stopping.is_set() or self.database is not db:
+                    continue
                 kins = db.hero_kinetics(hero)       # now served from the memory cache
                 if kins and not self._stopping.is_set() and self.database is db:
                     self._kineticsComputed.emit(hero, json.dumps(kins))
@@ -147,8 +167,10 @@ class ChameleonBridge(QObject):
         self.window = window
 
     def set_database(self, database):
+        self._page_worker.cancel("preview")
         self.database = database
-        self._voice_previews.clear()
+        self._voice_previews = {}
+        self._kinetics_attempted.clear()
         self._snd_files_cache = None
         self._category_cache.clear()
         self._attribute_cache = None
@@ -416,7 +438,7 @@ class ChameleonBridge(QObject):
 
     @Slot()
     def check_update(self):
-        if not self.config.get("check_updates", True) or getattr(self, "_checking", False):
+        if self._stopping.is_set() or not self.config.get("check_updates", True) or getattr(self, "_checking", False):
             return
         import threading
         from .updater import check
@@ -430,7 +452,8 @@ class ChameleonBridge(QObject):
             finally:
                 self._checking = False
 
-        threading.Thread(target=check_version, daemon=True, name="check-update").start()
+        self._update_thread = threading.Thread(target=check_version, daemon=True, name="check-update")
+        self._update_thread.start()
 
 
     @Slot(result=bool)
@@ -463,11 +486,11 @@ class ChameleonBridge(QObject):
         if url in (RELEASES_URL, "https://github.com/therample/dota2-chameleon", "https://t.me/chameleontool"):
             QDesktopServices.openUrl(QUrl(url))
 
-    @Slot(str, result=str)
-    def get_preview(self, item_name):
+    def get_preview(self, item_name, cancelled=lambda: False):
         """Audio of a music pack / announcer / mega-kills pack, read from the game files ('' when the pack has no sound we can read)."""
         from .preview import find_sound, extract_audio, music_pack_ids, preview_sound_paths, announcer_pack_tokens, compiled
         db = self.database
+        previews = self._voice_previews
         it = db.items.get(item_name) if db else None
         if not it:
             return ""
@@ -476,9 +499,11 @@ class ChameleonBridge(QObject):
         def read_file(paths, **metadata):
             for r in db.vpk_readers:
                 for want in paths:
+                    if cancelled() or self.database is not db:
+                        return ""
                     if want in r.files:
                         got = extract_audio(r.extract_to_bytes(want) or b"")
-                        if got:
+                        if got and not cancelled():
                             import base64
                             return json.dumps({"mime": got[0], "b64": base64.b64encode(got[1]).decode("ascii"),
                                                **metadata})
@@ -490,7 +515,7 @@ class ChameleonBridge(QObject):
             # Start with Valve's samples, then cycle through the exact VO folder.
             # A substring search here can play mega-kills in the announcer tab.
             from .soundevents import pack_scripts_of, _stem
-            if item_name not in self._voice_previews:
+            if item_name not in previews:
                 mods = [v for v in (raw.get("visuals") or {}).values() if isinstance(v, dict)]
                 pool = set()
                 for script in pack_scripts_of(mods):
@@ -500,12 +525,16 @@ class ChameleonBridge(QObject):
                     own = [path for path in own if path in pool]
                 extra = sorted(pool.difference(own))
                 random.shuffle(extra)
-                self._voice_previews[item_name] = (own + extra, 0)
-            pool, start = self._voice_previews[item_name]
+                if cancelled():
+                    return ""
+                previews[item_name] = (own + extra, 0)
+            pool, start = previews[item_name]
             for offset in range(min(len(pool), 8)):
                 pos = (start + offset) % len(pool)
                 got = read_file(compiled(pool[pos]), position=pos + 1, total=len(pool))
-                self._voice_previews[item_name] = (pool, (pos + 1) % len(pool))
+                if cancelled():
+                    return ""
+                previews[item_name] = (pool, (pos + 1) % len(pool))
                 if got:
                     return got
             if pool:
@@ -528,6 +557,8 @@ class ChameleonBridge(QObject):
             files = []
             for r in db.vpk_readers:
                 files.extend(f for f in r.files if f.startswith(("sounds/music/", "sounds/vo/")))
+                if cancelled() or self.database is not db:
+                    return ""
             self._snd_files_cache = files
         hit = find_sound(files, kind, names)
         if not hit:
@@ -742,10 +773,6 @@ class ChameleonBridge(QObject):
             out.append(d)
         return json.dumps(out)
 
-    @Slot(result=int)
-    def clear_icon_cache(self):
-        return IconManager.clear_disk_cache()
-
     @Slot(result=str)
     def get_icon_stats(self):
         return json.dumps(IconManager.stats())
@@ -881,10 +908,47 @@ class ChameleonBridge(QObject):
         except Exception:
             return False
 
-    @Slot(result=str)
-    def get_cache_size(self):
-        size = CleanupManager.get_cache_size()
-        return json.dumps({"size": size, "formatted": CleanupManager.format_size(size)})
+    @Slot(str, int, str, result=bool)
+    def request_page_data(self, kind, ticket, value):
+        if self._stopping.is_set() or kind not in ("preview", "size", "clear", "icons"):
+            return False
+        if kind in ("clear", "icons"):
+            if self.busy or self._maintenance:
+                self.statusChanged.emit("Error: wait for the current build")
+                return False
+            self._maintenance = kind
+            if kind == "icons":
+                IconManager.begin_clear()
+        return self._page_worker.request(kind, ticket, value)
+
+    @Slot(str)
+    def cancel_page_data(self, kind):
+        if kind in ("preview", "size"):
+            self._page_worker.cancel(kind)
+
+    def _page_data(self, kind, value, cancelled):
+        if kind == "preview":
+            return self.get_preview(value, cancelled)
+        if kind == "size":
+            size = CleanupManager.get_cache_size(cancelled)
+            return CleanupManager.format_size(size)
+        if kind == "icons":
+            return str(IconManager.purge_files())
+        count, _ = CleanupManager.clear_cache(cancelled)
+        return str(count)
+
+    @Slot(str, int, str)
+    def _publish_page_data(self, kind, ticket, result):
+        if kind in ("icons", "clear"):
+            self._maintenance = ""
+            if kind == "icons":
+                IconManager.end_clear()
+            if not result:
+                self.statusChanged.emit("Error: cannot clear cache")
+            elif kind == "clear":
+                self.statusChanged.emit(f"Cleared {result} cache files")
+        if not self._stopping.is_set():
+            self.pageResult.emit(kind, ticket, result)
 
     @Slot(result=str)
     def get_pack_report(self):
@@ -977,7 +1041,7 @@ class ChameleonBridge(QObject):
             if self._auto_applying:
                 self.applyResult.emit(False)
             return
-        if not self.applier or self.path_pending():
+        if not self.applier or self.path_pending() or self._maintenance or self._stopping.is_set():
             self.statusChanged.emit("Error: build busy or folder change pending restart")
             self.applyResult.emit(False)
             return
@@ -1072,19 +1136,6 @@ class ChameleonBridge(QObject):
         deleted = self.preset_manager.delete_preset(name)
         self.statusChanged.emit(f"Deleted: {name}" if deleted else f"Error deleting preset: {name}")
         return deleted
-
-    @Slot()
-    def clear_cache(self):
-        if self.busy:
-            self.statusChanged.emit("Error: wait for the current build")
-            return
-        try:
-            count, _ = CleanupManager.clear_cache()
-        except OSError as exc:
-            log.warning("Cannot clear cache: %s", exc)
-            self.statusChanged.emit("Error: cannot clear cache")
-            return
-        self.statusChanged.emit(f"Cleared {count} cache files")
 
     @Slot(str, str, result=bool)
     def set_option(self, key, value):

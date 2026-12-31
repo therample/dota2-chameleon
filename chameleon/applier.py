@@ -1803,7 +1803,7 @@ class SkinApplier:
             if not isinstance(state, dict) or not restore_selection(self, state, startup=True):
                 return False
             pack = state.get("cursor_pack")
-            if isinstance(pack, str) and pack in self.cursors.pack_folders():
+            if isinstance(pack, str) and pack and pack in self.cursors.pack_folders():
                 self.cursor_pack = pack
             return True
         except Exception as exc:

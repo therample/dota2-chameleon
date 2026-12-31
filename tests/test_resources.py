@@ -243,6 +243,56 @@ class ResourceTests(unittest.TestCase):
         bridge.applier.apply_hero_skin.assert_not_called()
         self.assertFalse(finished)
 
+    def test_cancelled_kinetics_skip_the_second_computation(self):
+        import threading
+        from chameleon.bridge import ChameleonBridge
+        entered, release = threading.Event(), threading.Event()
+        bridge = ChameleonBridge()
+        db = bridge.database = Mock(vpk_readers=[1], hero_models={"test": "model"}, _kinetic_modifiers={})
+
+        def wait_for_read(hero):
+            entered.set()
+            release.wait(3)
+
+        db._hero_model_modifiers.side_effect = wait_for_read
+        bridge._kick_kinetics("test")
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(bridge.stop_workers(timeout=0))
+        finally:
+            release.set()
+            self.assertTrue(bridge.stop_workers())
+        db.hero_kinetics.assert_not_called()
+
+    def test_only_latest_preview_is_delivered(self):
+        import threading
+        from chameleon.jobs import PageWorker
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        results = []
+
+        def process(kind, value, cancelled):
+            entered.set()
+            release.wait(2)
+            return value
+
+        def publish(kind, ticket, value):
+            results.append((ticket, value))
+            done.set()
+
+        worker = PageWorker(process, publish)
+        try:
+            worker.request("preview", 1, "old")
+            self.assertTrue(entered.wait(1))
+            worker.request("preview", 2, "obsolete")
+            worker.request("preview", 3, "new")
+            release.set()
+            self.assertTrue(done.wait(2))
+            self.assertEqual(results, [(3, "new")])
+        finally:
+            release.set()
+            self.assertTrue(worker.stop())
+        self.assertFalse(worker.request("preview", 4, "late"))
+
     def test_invalid_cached_market_records_are_ignored(self):
         from chameleon.webicons import WebCache, trusted_icon_url
         path = self.root / "market.json"

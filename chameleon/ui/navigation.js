@@ -37,6 +37,7 @@ let pageRevision=0;
 function go(p,opts={}){
   const revision=++pageRevision;
   stopPreview();
+  if(p!=='settings')cancelPageRequest('size');
   clearTimeout(S._hst);clearTimeout(S._ht);clearTimeout(S._et);
   S.page=p;S.rt++;
   if(p==='heroes'&&S.cur)rpcPage('hero',S.heroes.find(x=>x.name===S.cur)?.display_name||'');

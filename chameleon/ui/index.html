@@ -114,7 +114,33 @@
 "use strict";
 <!-- include: strings.js -->
 /* ================= state & helpers ================= */
-let cham=null;
+let cham=null,pageTicket=0;
+const pageRequests=new Map();
+function finishPageRequest(kind,ticket,value){
+  const pending=pageRequests.get(kind);
+  if(pending?.ticket!==ticket)return;
+  pageRequests.delete(kind);
+  pending.resolve(value);
+}
+function cancelPageRequest(kind){
+  const pending=pageRequests.get(kind);
+  if(!pending)return;
+  finishPageRequest(kind,pending.ticket,'');
+  cham.cancel_page_data(kind);
+}
+function pageData(kind,value=''){
+  if(pageRequests.has(kind)){
+    if(kind==='icons'||kind==='clear')return Promise.resolve('');
+    cancelPageRequest(kind);
+  }
+  const ticket=++pageTicket;
+  return new Promise(resolve=>{
+    pageRequests.set(kind,{ticket,resolve});
+    cham.request_page_data(kind,ticket,value).then(ok=>{
+      if(!ok)finishPageRequest(kind,ticket,'');
+    }).catch(()=>finishPageRequest(kind,ticket,''));
+  });
+}
 const S={heroes:[],attributeIcons:{},attr:'',cur:null,catalog:null,group:'cosmetics',slot:'all',active:{},counts:{heroes:{},slots:{}},page:'home',grp:'world',cat:'weather',cats:[],catItems:[],
   icons:{},heroView:(()=>{try{return localStorage.getItem('chameleon.heroView')==='portrait'?'portrait':'compact'}catch(e){return 'compact'}})(),hq:'',hs:'',eq:'',favs:{},featured:[],ready:false,cfg:{},sort:'az',selOnly:false,dens:'m',itemTotal:0,rt:0,t0:0,pending:0};
 const NAV=[['home','i-home'],['heroes','i-heroes'],['extras','i-extras'],['world','i-world'],['favs','i-star'],['sp'],['queue','i-queue'],['launch','i-rocket'],['presets','i-preset'],['settings','i-settings']];
@@ -290,6 +316,7 @@ function onReady(){
 }
 new QWebChannel(qt.webChannelTransport,ch=>{
   cham=ch.objects.chameleon;buildNav();applyStatic();buildLoading();
+  cham.pageResult.connect(finishPageRequest);
   cham.statusChanged.connect(m=>{
     const issue={
       'Error: could not save settings':'saveError',
