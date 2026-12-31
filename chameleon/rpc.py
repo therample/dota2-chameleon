@@ -3,6 +3,7 @@ Discord Rich Presence (optional). Needs the `pypresence` package and a running D
 Updates go through a small worker thread (latest state wins, at most one update per `min_interval` seconds - Discord's limit is 15 s),
 so the UI never waits for Discord.
 """
+import asyncio
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -40,8 +41,9 @@ class DiscordRPC:
         self._stop = False
         self._thread: Optional[threading.Thread] = None
         self._rpc: Any = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._start_time = time.time()
-        self._last_sent = 0.0
+        self._last_sent = -float("inf")
         self._sent_state: Optional[str] = None
 
     # ---- public
@@ -65,74 +67,100 @@ class DiscordRPC:
             key = page + "_n"
         state = t[key].format(x=detail) if "{x}" in t[key] else t[key]
         with self._lock:
+            if self._state == state:
+                return
             self._state = state
-        self._wake.set()
+        if self.enabled:
+            self._wake.set()
 
-    def stop(self):
+    def stop(self, timeout=1.5) -> bool:
         self._stop = True
         self.enabled = False
         self._wake.set()
         if self._thread:
-            self._thread.join(timeout=1.5)
-        self._close()
+            self._thread.join(timeout=timeout)
+            return not self._thread.is_alive()
+        return True
 
-    # ---- worker
-    def _presence(self):
-        cls = self._cls
-        if cls is None:
-            try:
-                from pypresence import Presence as cls
-            except Exception:
-                return None
-        return cls(CLIENT_ID)
+    # All connection and loop operations belong to the RPC worker.
+    def _connect(self):
+        if self._cls is not None:
+            self._rpc = self._cls(CLIENT_ID)
+            self._rpc.connect()
+            return
+        from pypresence import AioPresence
+        # The synchronous Presence.connect() replaces the constructor's event loop.
+        # AioPresence.connect() reuses the running loop, including on failed IPC.
+        loop = self._loop = asyncio.new_event_loop()
+        self._rpc = AioPresence(CLIENT_ID, loop=loop)
+        loop.run_until_complete(asyncio.wait_for(self._rpc.connect(), 2.0))
 
     def _close(self):
+        rpc, loop = self._rpc, self._loop
+        self._rpc = self._loop = None
+        self._sent_state = None
         try:
-            if self._rpc:
-                self._rpc.close()
-        except Exception:
-            pass
-        self._rpc = None
+            if loop is None:
+                if rpc is not None:
+                    rpc.close()
+            else:
+                writer = getattr(rpc, "sock_writer", None)
+                if writer is not None:
+                    # Windows IPC returns a transport; Unix uses a StreamWriter.
+                    writer.close()
+                    if hasattr(writer, "wait_closed"):
+                        loop.run_until_complete(asyncio.wait_for(writer.wait_closed(), 0.5))
+                    else:
+                        loop.run_until_complete(asyncio.sleep(0))
+        except Exception as ex:
+            log.debug("Discord IPC close: %s", ex)
+        finally:
+            if loop is not None:
+                asyncio.set_event_loop(None)
+                loop.close()
 
     def _send(self, state: str) -> bool:
-        if self._rpc is None:
-            rpc = self._presence()
-            if rpc is None:
-                return False
-            rpc.connect()
-            self._rpc = rpc
-        t = TEXT[self.lang]
-        self._rpc.update(state=state, details=t["details"], start=self._start_time, large_image="icon",
-                         buttons=[{"label": t["button"], "url": REPO_URL}])
-        return True
+        try:
+            if self._rpc is None:
+                self._connect()
+            t = TEXT[self.lang]
+            sent = self._rpc.update(state=state, details=t["details"], start=self._start_time,
+                                    large_image="icon", buttons=[{"label": t["button"], "url": REPO_URL}])
+            if self._loop is not None:
+                self._loop.run_until_complete(asyncio.wait_for(sent, 2.0))
+            return True
+        except Exception:
+            self._close()
+            raise
 
     def _run(self):
         retry_at = 0.0
-        while not self._stop:
-            self._wake.wait(timeout=2.0)
-            self._wake.clear()
-            if self._stop:
-                break
-            if not self.enabled:
-                if self._rpc is not None:
+        delay: Optional[float] = None
+        try:
+            while not self._stop:
+                self._wake.wait(timeout=delay)
+                self._wake.clear()
+                delay = None
+                if self._stop:
+                    break
+                if not self.enabled:
                     self._close()
-                    self._sent_state = None
-                continue
-            with self._lock:
-                state = self._state or TEXT[self.lang]["home"]
-            now = time.time()
-            if state == self._sent_state or now < retry_at or now - self._last_sent < self.min_interval:
-                if state != self._sent_state:
-                    self._wake.set() if now >= retry_at else None
-                    time.sleep(min(0.2, self.min_interval))
-                continue
-            try:
-                if self._send(state):
-                    self._sent_state, self._last_sent = state, time.time()
-                else:
-                    retry_at = time.time() + self.retry_interval       # pypresence missing
-            except Exception as ex:                                   # Discord closed / not installed: try again later
-                log.info("Discord RPC unavailable: %s", ex)
-                self._close()
-                retry_at = time.time() + self.retry_interval
-        self._close()
+                    retry_at = 0.0
+                    continue
+                with self._lock:
+                    state = self._state or TEXT[self.lang]["home"]
+                if state == self._sent_state:
+                    continue
+                left = max(retry_at, self._last_sent + self.min_interval) - time.monotonic()
+                if left > 0:
+                    delay = left
+                    continue
+                try:
+                    self._send(state)
+                    self._sent_state, self._last_sent = state, time.monotonic()
+                except Exception as ex:
+                    log.info("Discord RPC unavailable: %s", ex)
+                    retry_at = time.monotonic() + self.retry_interval
+                    delay = self.retry_interval
+        finally:
+            self._close()
