@@ -1574,7 +1574,9 @@ class SkinApplier:
 
             stage("extras", 0, "River")
             if self.river_color_builder.color:
-                self.river_color_builder.add_to(builder)
+                if not self.river_color_builder.add_to(builder):
+                    self.last_report.setdefault("overrides", []).append(
+                        {"key": "river", "item": self.river_color_builder.color, "error": "River material unavailable"})
             stage("extras", 0.4, "River")
             if self.background_builder.background_path:
                 self.background_builder.add_to(builder, lambda m: stage("extras", 0.5, m),
@@ -1583,11 +1585,15 @@ class SkinApplier:
             stage("extras", 0.8, "River")
             stage("extras", 1, "Extras ready")
 
+            if not builder._path_index:
+                self.last_report["total_files"] = 0
+                raise ValueError("Nothing could be applied. Your previous mod was kept. Use Restore to remove it.")
             stage("write", 0, "Writing the mod file")
             pak = self.pak_path
             with tempfile.TemporaryDirectory(dir=self.mod_dir, prefix=".build-") as work:
                 staged = Path(work) / pak.name
                 builder.build_standalone(staged)
+                VPKReader(staged).verify_standalone()
                 stage("write", 1, "Mod file written")
                 stage("register", 0, "Registering in gameinfo")
                 if check_generation() != generation:
