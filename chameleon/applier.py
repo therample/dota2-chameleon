@@ -702,7 +702,7 @@ class SkinApplier:
 
     def _sound_index(self) -> SoundEventIndex:
         idx = getattr(self, "_sound_index_cache", None)
-        if idx is None:
+        if idx is None or idx.readers != tuple(self.database.vpk_readers):
             idx = self._sound_index_cache = SoundEventIndex(self.database.vpk_readers)
         return idx
 

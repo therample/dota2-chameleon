@@ -340,6 +340,25 @@ class LoadoutTests(unittest.TestCase):
 
 
 class VoiceTests(unittest.TestCase):
+    def test_sound_cache_retries_failures_and_evicts_lru(self):
+        from unittest.mock import Mock
+        reader = Mock(files={"a.vrr_c": {}, "b.vrr_c": {}, "c.vrr_c": {}})
+        reader.extract_to_bytes.side_effect = [OSError("busy"), b"aa", b"bb", b"cc", b"new"]
+        index = sound.SoundEventIndex([reader])
+        index.MAX_BYTES = 4
+        with patch.object(sound.time, "monotonic", return_value=1) as now:
+            self.assertIsNone(index.script("a.vrr"))
+            self.assertIsNone(index.script("a.vrr"))
+            self.assertEqual(reader.extract_to_bytes.call_count, 1)
+            now.return_value = 3
+            self.assertEqual(index.script("a.vrr"), b"aa")
+            self.assertEqual(index.script("b.vrr"), b"bb")
+            self.assertEqual(index.script("a.vrr_c"), b"aa")
+            self.assertEqual(index.script("c.vrr"), b"cc")
+            self.assertEqual(index.script("b.vrr"), b"new")
+            self.assertLessEqual(index._bytes, 4)
+            self.assertIsNone(index.script("missing.vrr"))
+
     def test_stream_offset_wins_over_false_tags_inside_mp3_frames(self):
         body = b"\xff\xfb\x90\xc4" + bytes(54) + b"ID3" + bytes(205) + b"OggS" + bytes(42)
         header = (32).to_bytes(4, "little") + b"\x0c\x00" + bytes(26)
