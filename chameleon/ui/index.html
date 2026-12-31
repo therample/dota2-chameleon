@@ -320,6 +320,7 @@ new QWebChannel(qt.webChannelTransport,ch=>{
   cham.statusChanged.connect(m=>{
     const issue={
       'Error: could not save settings':'saveError',
+      'Error: legacy cursor backup':'legacyCursors',
       'Error: wait for the current build':'busyError',
       'Error: wait for the build to finish before closing':'busyError',
       'Error: restore failed. Close Dota 2 and retry.':'restoreError',

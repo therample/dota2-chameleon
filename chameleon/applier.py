@@ -84,6 +84,7 @@ class SkinApplier:
         self.cursor_pack = ""                         # the pack folder to install ("" = stock)
         self._packed_resources: Set[str] = set()
         self.last_report = self._load_report()
+        self.last_restore_error = ""
         self._build_lock = threading.Lock()
         self._build_index: Optional[BaseIndex] = None
         self.active_styles: Dict[str, int] = {}
@@ -1845,6 +1846,7 @@ class SkinApplier:
 
     def restore(self) -> bool:
         with self._build_lock:
+            self.last_restore_error = ""
             try:
                 paused = Path(str(self.pak_path) + ".off")
                 if self.pak_path.exists() and paused.exists():
@@ -1856,6 +1858,7 @@ class SkinApplier:
                     self.cursors.restore()
                     (paused if paused.exists() else self.pak_path).unlink(missing_ok=True)
             except (OSError, ValueError) as exc:
+                self.last_restore_error = str(exc)
                 log.error("Restore failed: %s", exc)
                 return False
             try:

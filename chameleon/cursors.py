@@ -350,7 +350,12 @@ class CursorPackInstaller:
     def _state(self):
         if not self.state_file.exists():
             return {"installation": self.installation, "made": [], "backed": [], "installed": {}, "original": {}}
-        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        if self.state_file.stat().st_size > 1024 * 1024:
+            raise ValueError("Oversized cursor manifest")
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except RecursionError as exc:
+            raise ValueError("Invalid cursor manifest") from exc
         if (not isinstance(state, dict) or state.get("installation") != self.installation
                 or not isinstance(state.get("original"), dict) or not isinstance(state.get("installed"), dict)):
             raise ValueError("Cursor backup does not identify this installation")
@@ -371,6 +376,7 @@ class CursorPackInstaller:
     @staticmethod
     def _cursor_file(name):
         return (isinstance(name, str) and Path(name).name == name and ":" not in name
+                and "\0" not in name and "\\" not in name
                 and (name == "cursor.res" or Path(name).suffix.lower() in CURSOR_EXTS))
 
     # ---- what the game itself keeps live

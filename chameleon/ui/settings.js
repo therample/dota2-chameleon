@@ -35,6 +35,7 @@ function renderSettings(){
     const langs=[...new Set(['english',...J(r[3])])];
     const langOptions=langs.map(lang=>'<option value="'+esc(lang)+'"'+(lang===c.item_language?' selected':'')+'>'+esc(lang[0].toUpperCase()+lang.slice(1))+'</option>').join('');
     let rh='';
+    if(status.legacy_cursors)rh+='<div class="rep"><span class="bad">'+esc(t('legacyCursors'))+'</span></div>';
     if(rep.error)rh+='<div class="rep"><span class="bad">'+esc(rep.error)+'</span></div>';
     if(rep.total_files)rh+='<div class="rep">'+esc(t('reportFiles',{n:rep.total_files,m:rep.packed_files||0}))+'</div>';
     (rep.overrides||[]).forEach(o=>{
