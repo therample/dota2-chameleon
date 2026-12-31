@@ -1,0 +1,103 @@
+"""Small independent game generations, no Steam client or user profile."""
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+class BuildIntegrityTests(unittest.TestCase):
+    hero = "npc_dota_hero_antimage"
+    schema = "scripts/items/items_game.txt"
+
+    def setUp(self):
+        tree = tempfile.TemporaryDirectory()
+        self.addCleanup(tree.cleanup)
+        self.root = Path(tree.name)
+        self.enterContext(patch.dict(os.environ, {"CHAMELEON_HOME": tree.name}))
+        from chameleon import applier, database, cursors, gameinfo
+        for handler in logging.getLogger().handlers[:]:
+            if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).parent == self.root:
+                self.addCleanup(handler.close)
+                self.addCleanup(logging.getLogger().removeHandler, handler)
+        for mod in (applier, database):
+            self.enterContext(patch.object(mod, "CACHE_DIR", self.root))
+        for mod in (gameinfo, cursors):
+            self.enterContext(patch.object(mod, "BACKUP_DIR", self.root / "backups"))
+        self.catalog = self.root / "catalog.json"
+        self.enterContext(patch.object(database, "DATA_FILE", self.catalog))
+        self.game = self.root / "game/dota"
+        self.game.mkdir(parents=True)
+        (self.game / "gameinfo.gi").write_text("FileSystem\n{\n SearchPaths\n {\n Game dota\n Mod dota\n }\n}\n")
+        (self.game / "gameinfo_branchspecific.gi").write_text("FileSystem\n{\n Other value\n}\n")
+        self.install("initial")
+        self.db = database.SkinDatabase(self.root)
+        self.assertTrue(self.db.initialize())
+        self.ap = applier.SkinApplier(self.root, self.db)
+        self.assertTrue(self.ap.apply_hero_skin(self.hero, "Chosen"))
+
+    def install(self, version):
+        from chameleon.kv import KeyValueWriter
+        from chameleon.vpk_io import VPKBuilder
+        belt = {"item_slot": "belt", "used_by_heroes": {self.hero: "1"}}
+        items = {"1": dict(belt, name="Default Belt", prefab="default_item", baseitem="1", item_name="#base"),
+                 "2": dict(belt, name="Chosen", prefab="wearable", item_name="#" + version, item_rarity="rare")}
+        self.original = KeyValueWriter.write_bytes({"items_game": {"items": items, "version": version}})
+        builder = VPKBuilder()
+        builder.add_data(self.original, self.schema)
+        builder.build_standalone(self.game / "pak01_dir.vpk")
+
+    def test_strict_kv_and_chunk_boundaries(self):
+        from chameleon.kv import KeyValueParser, KeyValueWriter, kv_set_unique
+        data = {str(i): 'x"\\ж' for i in range(4097)}
+        data['key"with\\escapes'] = {}
+        kv_set_unique(data, "1", "last")
+        self.assertEqual(KeyValueParser(KeyValueWriter.write_bytes(data).decode()).parse(strict=True), data)
+        for broken in ('"key" {', '"key" "broken', '"a" "b" }', '/* open', 'orphan'):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                KeyValueParser(broken).parse(strict=True)
+
+    def test_updated_game_does_not_get_an_old_build_marked_current(self):
+        self.assertTrue(self.ap.commit())
+        old = self.ap.pak_path.read_bytes()
+        signature = self.ap.config["applied_sig"]
+        self.install("changed_during_session")
+        self.assertFalse(self.ap.commit())
+        self.assertEqual(self.ap.pak_path.read_bytes(), old)
+        self.assertEqual(self.ap.config["applied_sig"], signature)
+        self.assertNotEqual(signature, self.db._game_signature())
+
+    def test_bad_text_and_snapshot_recovered_from_current_vpk(self):
+        from chameleon.vpk_io import VPKReader
+        self.assertTrue(self.ap.commit())
+        (self.root / "items_game.txt").write_bytes(b'"items_game" { "items" {')
+        (self.root / "items_game_snapshot.bin").write_bytes(b"incomplete")
+        self.assertTrue(self.ap.commit())
+        self.assertEqual((self.root / "items_game.txt").read_bytes(), self.original)
+        body = VPKReader(self.ap.pak_path).extract_to_bytes(self.schema)
+        self.assertEqual(body.count(b"#initial"), 2)
+
+    def test_bad_nested_catalog_rebuilt_once(self):
+        from chameleon.database import SkinDatabase
+        for field in ("heroes", "slot_map"):
+            cache = json.loads(self.catalog.read_bytes())
+            if field == "heroes":
+                cache[field][self.hero]["items"].append({})
+            else:
+                cache[field][self.hero]["belt"].append({})
+            self.catalog.write_text(json.dumps(cache))
+            db = SkinDatabase(self.root)
+            with patch.object(db, "_parse_from_vpk", wraps=db._parse_from_vpk) as rebuild:
+                self.assertTrue(db.initialize())
+                rebuild.assert_called_once()
+            self.assertIn("Chosen", db.items)
+
+    def test_numeric_quality_and_rarity_resolve_both_table_shapes(self):
+        from chameleon.kv import KeyValueWriter
+        self.db._parse_items_game(KeyValueWriter.write({"items_game": {
+            "qualities": {"4": {"name": "Unique"}}, "rarities": {"legendary": {"value": "5"}},
+            "items": {"3": {"name": "Numbers", "item_quality": "4", "item_rarity": "5"}}}}))
+        item = self.db.items["Numbers"]
+        self.assertEqual((item.rarity, item.quality), ("legendary", "unique"))

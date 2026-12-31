@@ -1,4 +1,5 @@
 from .common import *
+from io import BytesIO
 
 # ==============================================================================
 # KEYVALUES PARSER / WRITER
@@ -90,7 +91,7 @@ class KeyValueParser:
         self.pos = 0
         self.len = len(text)
 
-    def parse(self) -> dict:
+    def parse(self, *, strict=False) -> dict:
         # A local pool shares repeated field names across tens of thousands of items.
         # Avoid process-global interning of strings from arbitrary game data.
         names: dict[str, str] = {}
@@ -104,6 +105,14 @@ class KeyValueParser:
         for m in _TOKEN.finditer(self.text):
             m0 = m[0]
             c = m0[0]
+            if strict:
+                if m.start() != self.pos or len(stack) > 256:
+                    raise ValueError(f"Invalid KV at offset {self.pos}")
+                self.pos = m.end()
+                if c == '"' and (m.end("q2") == self.len or m.end("q") == self.len):
+                    raise ValueError("Unterminated KV string")
+                if m0.startswith("/*") and not m0.endswith("*/"):
+                    raise ValueError("Unterminated KV comment")
             if c == '"':                       # quoted token(s) - strip the quotes, unescape only
                 k = m["q1"]
                 if k is not None:
@@ -132,6 +141,9 @@ class KeyValueParser:
                 token = _unescape(m["q"])          # single quoted token (m["q"] is its content,
                 # unterminated included - the old m0[1:-1] / m0[1:] slicing gave exactly this)
             elif c == '{' or c == '}':         # block open / close
+                if strict and ((c == '{' and current_key is None)
+                               or (c == '}' and (len(stack) == 1 or current_key is not None))):
+                    raise ValueError(f"Unexpected KV brace at offset {m.start()}")
                 if c == '{':
                     new_dict: dict = {}
                     block = stack[-1]
@@ -164,25 +176,41 @@ class KeyValueParser:
                 current_key = None
         # the whole text has been consumed - the .pos contract of the old loop (and the
         # regression test that guards it: an empty '""' value must never stall the parse)
+        if strict and (len(stack) != 1 or current_key is not None or self.pos != self.len):
+            raise ValueError("Incomplete KV document")
         self.pos = self.len
         return root
 
 
 class KeyValueWriter:
     @staticmethod
-    def write(data: dict, indent=0) -> str:
-        lines = []
+    def _lines(data: dict, indent=0):
         tab = "\t" * indent
         for key, value in data.items():
-            key = kv_base(key)
+            key = kv_base(key).replace('\\', '\\\\').replace('"', '\\"')
             if isinstance(value, dict):
-                lines.append(f'{tab}"{key}"')
-                lines.append(f"{tab}{{")
-                inner = KeyValueWriter.write(value, indent + 1)
-                if inner:
-                    lines.append(inner)
-                lines.append(f"{tab}}}")
+                yield f'{tab}"{key}"'
+                yield f"{tab}{{"
+                yield from KeyValueWriter._lines(value, indent + 1)
+                yield f"{tab}}}"
             else:
                 v = str(value).replace('\\', '\\\\').replace('"', '\\"')
-                lines.append(f'{tab}"{key}"\t\t"{v}"')
-        return "\n".join(lines)
+                yield f'{tab}"{key}"\t\t"{v}"'
+
+    @staticmethod
+    def write_bytes(data: dict, indent=0) -> bytes:
+        # Bound intermediate Unicode strings even when one label needs four-byte characters.
+        with BytesIO() as output:
+            batch: list[str] = []
+            for line in KeyValueWriter._lines(data, indent):
+                if len(batch) == 2048:
+                    output.write("\n".join(batch).encode("utf-8"))
+                    output.write(b"\n")
+                    batch.clear()
+                batch.append(line)
+            output.write("\n".join(batch).encode("utf-8"))
+            return output.getvalue()
+
+    @staticmethod
+    def write(data: dict, indent=0) -> str:
+        return KeyValueWriter.write_bytes(data, indent).decode("utf-8")
